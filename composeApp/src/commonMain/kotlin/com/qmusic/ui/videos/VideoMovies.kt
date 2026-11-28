@@ -212,7 +212,6 @@ internal fun MoviesTab(
     val activeSource = remember(activeSources) { primaryMovieSource(activeSources) }
 
     var linkDialogOpen by remember { mutableStateOf(false) }
-    var topMenu by remember { mutableStateOf(false) }
     var selectedCard by remember { mutableStateOf<MovieCard?>(null) }
 
     var searchQuery by mem.searchQuery
@@ -637,7 +636,8 @@ internal fun MoviesTab(
     val searchIdle = cinema && page == FilmPage.SEARCH && submittedQuery.isBlank() && localQuery == null && selectedGenreUrl == null
 
     BoxWithConstraints(Modifier.fillMaxSize().background(VideoColors.Background)) {
-        val cols = movieGridColumnCount(maxWidth.value)
+        // Search results come three to a row on a phone, so a screen shows many of them; browsing keeps big posters.
+        val cols = movieGridColumnCount(maxWidth.value).let { if (cinema && page == FilmPage.SEARCH) maxOf(it, 3) else it }
 
         LazyColumn(
             state = listState,
@@ -648,7 +648,8 @@ internal fun MoviesTab(
             // Heading: section title, current source summary and the direct-link button.
             // A slim top line: the page's name, then search and a menu (which source, open a link). The home has no
             // counts or source names on it.
-            item(key = "cinema-heading") {
+            // The search page has no heading: its search box is the top of the page.
+            if (!(cinema && page == FilmPage.SEARCH)) item(key = "cinema-heading") {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -686,25 +687,6 @@ internal fun MoviesTab(
                     }
                     if (cinema && page == FilmPage.HOME) {
                         TopIconButton(QMusicIcons.Search, tr("Search", "Ara")) { mem.page.value = FilmPage.SEARCH }
-                    }
-                    if (page != FilmPage.LIBRARY) {
-                        Box {
-                            TopIconButton(QMusicIcons.More, tr("More", "Diğer")) { topMenu = true }
-                            DropdownMenu(
-                                expanded = topMenu,
-                                onDismissRequest = { topMenu = false },
-                                modifier = Modifier.background(VideoColors.Surface),
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(x.movieLinkTitle, color = VideoColors.Text, fontSize = 14.sp) },
-                                    leadingIcon = { Icon(VideoIcons.Film, null, tint = VideoColors.TextSecondary, modifier = Modifier.size(16.dp)) },
-                                    onClick = {
-                                        topMenu = false
-                                        linkDialogOpen = true
-                                    },
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -773,9 +755,9 @@ internal fun MoviesTab(
                         icon = VideoIcons.Film,
                         title = tr("No film sources yet", "Henüz film kaynağı yok"),
                         body = x.movieNoSources,
-                        primaryLabel = x.movieLinkTitle,
-                        primaryIcon = QMusicIcons.Play,
-                        onPrimary = { linkDialogOpen = true },
+                        primaryLabel = s.retry,
+                        primaryIcon = QMusicIcons.Refresh,
+                        onPrimary = { reloadTick++ },
                     )
                 }
             } else {
@@ -911,6 +893,8 @@ internal fun MoviesTab(
                         val status: Pair<String, Pair<String, () -> Unit>?>? = when {
                             loading || loadError != null -> null
                             localQuery != null -> tr("Searching…", "Aranıyor…") to null
+                            // On the search page the count sits in the filter row and the box's ✕ clears.
+                            submittedQuery.isNotBlank() && cinema && page == FilmPage.SEARCH -> null
                             submittedQuery.isNotBlank() -> tr(
                                 "${countLabel(cards.size, nextPageUrl != null)} results for “$submittedQuery”",
                                 "“$submittedQuery” için ${countLabel(cards.size, nextPageUrl != null)} sonuç",
@@ -997,18 +981,62 @@ internal fun MoviesTab(
                 }
 
                 if (searchIdle) {
-                    item(key = "search-idle") {
-                        CinemaEmptyState(
-                            icon = QMusicIcons.Search,
-                            title = tr("Find a film", "Film ara"),
-                            body = tr(
-                                "Type a title above, or tap the mic and say it.",
-                                "Yukarıya bir film adı yaz ya da mikrofona dokunup söyle.",
-                            ),
-                            primaryLabel = tr("Browse genres", "Türlere göz at"),
-                            primaryIcon = VideoIcons.Film,
-                            onPrimary = { mem.page.value = FilmPage.HOME },
-                        )
+                    // Nothing typed yet: something to pick instead of an empty page — the genres, what rates highest,
+                    // and the shelves of the home (Turkish series on the channels, foreign series...).
+                    val idleTogether = { card: MovieCard ->
+                        sharedItemForUrl(card.pageUrl, card.title, card.sourceName, card.poster)?.let { ChatMusic.offerTogether(it) }
+                        Unit
+                    }
+                    if (genres.isNotEmpty()) {
+                        item(key = "idle-genres") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SectionCaption(tr("GENRES", "TÜRLER"), modifier = Modifier.padding(start = 4.dp, top = 4.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(genres, key = { "idle-g-${it.second}" }) { (label, url) ->
+                                        CinemaPill(label, selected = false) {
+                                            focusManager.clearFocus()
+                                            selectedGenreUrl = url
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val popular = topRated.ifEmpty { cards.filter { it.poster != null }.take(ROW_SIZE) }
+                    if (popular.isNotEmpty()) {
+                        item(key = "idle-popular") {
+                            CinemaRow(
+                                caption = tr("POPULAR", "POPÜLER"),
+                                cards = popular,
+                                tablet = tablet,
+                                watchTogetherLabel = x.watchTogether,
+                                seeAllLabel = null,
+                                onSeeAll = null,
+                                onOpen = { selectedCard = it },
+                                onWatchTogether = idleTogether,
+                                progressOf = { progressOf[it.pageUrl] ?: 0f },
+                                inListOf = { it.pageUrl in listUrls },
+                            )
+                        }
+                    }
+                    MOVIE_SHELVES.forEach { shelf ->
+                        val list = shelfRows[shelf.key]
+                        if (!list.isNullOrEmpty()) {
+                            item(key = "idle-shelf-${shelf.key}") {
+                                CinemaRow(
+                                    caption = tr(shelf.en, shelf.tr),
+                                    cards = list,
+                                    tablet = tablet,
+                                    watchTogetherLabel = x.watchTogether,
+                                    seeAllLabel = null,
+                                    onSeeAll = null,
+                                    onOpen = { selectedCard = it },
+                                    onWatchTogether = idleTogether,
+                                    progressOf = { progressOf[it.pageUrl] ?: 0f },
+                                    inListOf = { it.pageUrl in listUrls },
+                                )
+                            }
+                        }
                     }
                 } else when {
                     loading -> item(key = "movies-loading") {
@@ -1023,8 +1051,6 @@ internal fun MoviesTab(
                             primaryLabel = s.retry,
                             primaryIcon = QMusicIcons.Refresh,
                             onPrimary = { reloadTick++ },
-                            secondaryLabel = x.movieLinkTitle,
-                            onSecondary = { linkDialogOpen = true },
                         )
                     }
 
@@ -1063,8 +1089,6 @@ internal fun MoviesTab(
                                     else -> { reloadTick++ }
                                 }
                             },
-                            secondaryLabel = x.movieLinkTitle,
-                            onSecondary = { linkDialogOpen = true },
                         )
                     }
 
@@ -1155,19 +1179,28 @@ internal fun MoviesTab(
                         if (gridCards.size > 2) {
                             item(key = "grid-sort") {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        items(MovieSort.entries.toList(), key = { it.name }) { mode ->
-                                            CinemaPill(tr(mode.en, mode.tr), selected = sort == mode, quiet = sort != mode) { sort = mode }
+                                    // One row: how many were found, the kind, then the filters and the order.
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (submittedQuery.isNotBlank()) item(key = "f-count") {
+                                            Text(
+                                                tr("${filteredCards.size} results", "${filteredCards.size} sonuç"),
+                                                color = VideoColors.TextSecondary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(start = 4.dp, end = 4.dp),
+                                            )
                                         }
-                                    }
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        item(key = "f-r7") { CinemaPill(tr("Rating 7+", "Puan 7+"), selected = minRating == 7f) { minRating = if (minRating == 7f) null else 7f } }
-                                        item(key = "f-r8") { CinemaPill(tr("Rating 8+", "Puan 8+"), selected = minRating == 8f) { minRating = if (minRating == 8f) null else 8f } }
-                                        item(key = "f-y20") { CinemaPill(tr("2020 and later", "2020 ve sonrası"), selected = minYear == 2020) { minYear = if (minYear == 2020) null else 2020 } }
-                                        item(key = "f-y10") { CinemaPill(tr("2010 and later", "2010 ve sonrası"), selected = minYear == 2010) { minYear = if (minYear == 2010) null else 2010 } }
                                         if (true in kinds && false in kinds) {
                                             item(key = "f-film") { CinemaPill(tr("Movies", "Film"), selected = kind == false) { kind = if (kind == false) null else false } }
                                             item(key = "f-dizi") { CinemaPill(tr("Series", "Dizi"), selected = kind == true) { kind = if (kind == true) null else true } }
+                                        }
+                                        item(key = "f-r7") { CinemaPill(tr("7+", "Puan 7+"), selected = minRating == 7f) { minRating = if (minRating == 7f) null else 7f } }
+                                        item(key = "f-y20") { CinemaPill("2020+", selected = minYear == 2020) { minYear = if (minYear == 2020) null else 2020 } }
+                                        item(key = "f-y10") { CinemaPill("2010+", selected = minYear == 2010) { minYear = if (minYear == 2010) null else 2010 } }
+                                        items(MovieSort.entries.filter { it != MovieSort.SITE }, key = { it.name }) { mode ->
+                                            CinemaPill(tr(mode.en, mode.tr), selected = sort == mode, quiet = sort != mode) {
+                                                sort = if (sort == mode) MovieSort.SITE else mode
+                                            }
                                         }
                                     }
                                     if (filteredCards.size != gridCards.size) {
@@ -2108,31 +2141,8 @@ private fun CinemaSearchBar(
                 Icon(QMusicIcons.Mic, voiceLabel, tint = VideoColors.TextSecondary, modifier = Modifier.size(17.dp))
             }
         }
-        Spacer(Modifier.width(2.dp))
-        val actionBg by animateColorAsState(if (pending) Ink else Color.Transparent, tween(Motion.MEDIUM, easing = Motion.Emphasized), label = "searchAction")
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .pressScale(0.9f)
-                .clip(CircleShape)
-                .background(actionBg)
-                .clickable {
-                    if (pending) {
-                        keyboard?.hide()
-                        onSubmit()
-                    } else {
-                        onReload()
-                    }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                if (pending) QMusicIcons.Search else QMusicIcons.Refresh,
-                searchLabel,
-                tint = if (pending) InkInverse else VideoColors.TextSecondary,
-                modifier = Modifier.size(16.dp),
-            )
-        }
+        // No search or reload button: typing searches by itself, Enter searches at once, the ✕ clears.
+        Spacer(Modifier.width(4.dp))
     }
 }
 
