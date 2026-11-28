@@ -419,6 +419,9 @@ internal class MovieLibrary(
      */
     private suspend fun elsewhere(url: String, r: ResolvedMovieStream, whole: Boolean = false): ResolvedMovieStream? {
         val target = targetOf(url, r) ?: return null
+        // Taking another site's page whole needs the year to be sure it is the same work: a name alone found the
+        // 1995 film "Yeraltı" for NOW's series "Yeraltı".
+        if (whole && target.year == null) return null
         val here = MovieHtmlParser.originOf(url)
         val others = sources.ifEmpty { DEFAULT_MOVIE_SOURCES }
             .filter { it.enabled && !MovieHtmlParser.originOf(it.normalizedBaseUrl).equals(here, ignoreCase = true) }
@@ -431,7 +434,7 @@ internal class MovieLibrary(
                 }.awaitAll()
             }
             for (page in pages) {
-                val card = page?.items?.firstOrNull { sameFilm(it, target) } ?: continue
+                val card = page?.items?.firstOrNull { sameFilm(it, target) && (!whole || it.year?.take(4) == target.year) } ?: continue
                 val alt = playableOf(card, target) ?: continue
                 if (whole) return@withTimeoutOrNull alt
                 return@withTimeoutOrNull r.copy(

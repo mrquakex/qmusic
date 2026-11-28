@@ -109,6 +109,10 @@ internal suspend fun fetchNowCatalogOrNull(
     return MovieCatalogPage(items = pages.flatten().distinctBy { it.pageUrl }.filter { matchesQuery(it.title, q) })
 }
 
+/** NOW's episode list gives this many a page, and a season is read for at most this many pages. */
+private const val NOW_PAGE_SIZE = 24
+private const val NOW_MAX_PAGES = 12
+
 /**
  * Resolves a NOW series page (`/<Series>/izle`, which opens on its newest episode) or episode page
  * (`/<Series>/bolum/23`): the episodes of every season from the site's `/ajax/videos` list (NOW numbers episodes
@@ -139,13 +143,22 @@ internal suspend fun resolveNowStreamOrNull(
         supervisorScope {
             seasons.take(12).map { season ->
                 async {
-                    val form = mapOf(
-                        "filter" to "season", "program_id" to programId, "season" to season.toString(), "page" to "0",
-                        "type" to "2", "count" to "300", "orderBy" to "id", "sorting" to "DESC",
-                    )
-                    probeOrNull { postForm("$origin/ajax/videos", form, ajax) }?.body
-                        ?.let { NowSource.extractEpisodes(it, origin, slug, season) }
-                        .orEmpty()
+                    // The site gives at most 24 a page (a bigger count returns nothing): pages are read until one is
+                    // empty or the season's count is reached.
+                    val found = ArrayList<MovieEpisode>()
+                    for (page in 0 until NOW_MAX_PAGES) {
+                        val form = mapOf(
+                            "filter" to "season", "program_id" to programId, "season" to season.toString(), "page" to page.toString(),
+                            "type" to "2", "count" to NOW_PAGE_SIZE.toString(), "orderBy" to "id", "sorting" to "DESC",
+                        )
+                        val body = probeOrNull { postForm("$origin/ajax/videos", form, ajax) }?.body ?: break
+                        val eps = NowSource.extractEpisodes(body, origin, slug, season)
+                        if (eps.isEmpty()) break
+                        found += eps
+                        val total = Regex(""""count"\s*:\s*(\d+)""").find(body)?.groupValues?.get(1)?.toIntOrNull() ?: break
+                        if ((page + 1) * NOW_PAGE_SIZE >= total) break
+                    }
+                    found
                 }
             }.awaitAll().flatten()
         }

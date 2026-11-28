@@ -241,6 +241,10 @@ internal object MovieHtmlParser {
             .replace(Regex("""(?i)\s+(?:film[i]?|dizi(?:si)?)\s+(?:t[üu]rk[çc]e|full|hd|\d{3,4}p|[İi]zle)\b.*$"""), "")
             .replace(Regex("""(?i)\s+t[üu]rk[çc]e\s+(?:dublaj|altyaz[ıi]l[ıi]).*$"""), "")
             .replace(Regex("""(?i)\s+(?:\d{3,4}p|full\s*hd)\b.*$"""), "")
+            // "Siccîn 9 izle (2026) | Film": the "izle", the year and the site's "| Film" go.
+            .replace(Regex("""(?i)\s*\|\s*(?:film|dizi)\s*$"""), "")
+            .replace(Regex("""(?i)\s+[İi]zle\s*\((?:19|20)\d{2}\)\s*$"""), "")
+            .replace(Regex("""(?i)\s*\((?:19|20)\d{2}\)\s*$"""), "")
             .trim()
         return cleaned.ifBlank { t }
     }

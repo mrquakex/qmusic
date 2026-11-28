@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -940,11 +941,10 @@ internal fun MoviesTab(
                 val browsing = showHomeUi && localQuery == null && submittedQuery.isBlank() && selectedGenreUrl == null
                 if (browsing && !loading && loadError == null && heroPicks.isNotEmpty()) {
                     item(key = "cinema-hero") {
-                        CinemaHeroCarousel(
+                        CinemaFeaturedBanner(
                             cards = heroPicks,
                             english = english,
                             tablet = tablet,
-                            viewportHeight = maxHeight,
                             watchLabel = x.moviePlaySolo,
                             isInList = { c -> myList.any { it.pageUrl == c.pageUrl } },
                             onToggleList = { library.toggleFavorite(it) },
@@ -2287,13 +2287,15 @@ private fun FadeInPoster(url: String?, contentDescription: String?, iconSize: Dp
  * side poster chooses another.
  */
 @OptIn(ExperimentalFoundationApi::class)
+/**
+ * The top of the film home: a low, wide band that turns by itself through a few films. Behind it the poster, blurred
+ * and darkened; on it the poster small, the name, year and rating, Watch and My list. A tap opens the film's page.
+ */
 @Composable
-private fun CinemaHeroCarousel(
+private fun CinemaFeaturedBanner(
     cards: List<MovieCard>,
     english: Boolean,
     tablet: Boolean,
-    /** The page's height: a phone turned sideways keeps the poster within the screen. */
-    viewportHeight: Dp,
     watchLabel: String,
     isInList: (MovieCard) -> Boolean,
     onToggleList: (MovieCard) -> Unit,
@@ -2302,118 +2304,113 @@ private fun CinemaHeroCarousel(
 ) {
     fun tr(en: String, tr: String) = if (english) en else tr
     val state = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    // The poster nearest the middle is the chosen one.
-    val current by remember(cards) {
-        derivedStateOf {
-            val info = state.layoutInfo
-            val middle = (info.viewportStartOffset + info.viewportEndOffset) / 2
-            info.visibleItemsInfo.minByOrNull { kotlin.math.abs(it.offset + it.size / 2 - middle) }?.index ?: 0
-        }
-    }
+    val current by remember { derivedStateOf { state.firstVisibleItemIndex + if (state.firstVisibleItemScrollOffset > 0) 1 else 0 } }
     LaunchedEffect(cards, current) {
         if (cards.size < 2) return@LaunchedEffect
         delay(HERO_ROTATE_MS)
         if (!state.isScrollInProgress) state.animateScrollToItem((current + 1) % cards.size)
     }
-    val card = cards[current.coerceIn(0, cards.lastIndex)]
-
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            // As wide as fits: about half the width, at most 250 (300 on tablets), and never taller than ~55% of the page.
-            val itemWidth = minOf(maxWidth * 0.58f, if (tablet) 300.dp else 250.dp, viewportHeight * 0.55f * (2f / 3f))
-            val side = (maxWidth - itemWidth) / 2
-            LazyRow(
-                state = state,
-                contentPadding = PaddingValues(horizontal = side),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                flingBehavior = rememberSnapFlingBehavior(state),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                itemsIndexed(cards, key = { _, c -> "hero-${c.pageUrl}" }) { i, c ->
-                    val selected = i == current
-                    val scale by animateFloatAsState(
-                        if (selected) 1f else 0.88f,
-                        tween(Motion.MEDIUM, easing = Motion.Emphasized),
-                        label = "heroScale",
+    val height = if (tablet) 230.dp else 190.dp
+    val shape = QMusicShapes.large
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyRow(
+            state = state,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            flingBehavior = rememberSnapFlingBehavior(state),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            itemsIndexed(cards, key = { _, c -> "feat-${c.pageUrl}" }) { _, c ->
+                Box(
+                    modifier = Modifier
+                        .fillParentMaxWidth()
+                        .height(height)
+                        .clip(shape)
+                        .background(VideoColors.Surface)
+                        .clickable { onOpenDetails(c) },
+                ) {
+                    AsyncImage(
+                        model = c.poster,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize().blur(28.dp).graphicsLayer { alpha = 0.55f },
                     )
-                    val shape = QMusicShapes.large
                     Box(
-                        modifier = Modifier
-                            .width(itemWidth)
-                            .aspectRatio(2f / 3f)
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                                alpha = if (selected) 1f else 0.55f
-                            }
-                            .clip(shape)
-                            .background(VideoColors.Surface)
-                            .border(0.5.dp, BorderSubtle, shape)
-                            .clickable {
-                                if (selected) onOpenDetails(c) else scope.launch { state.animateScrollToItem(i) }
-                            },
+                        Modifier.matchParentSize().background(
+                            Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.85f))),
+                        ),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        FadeInPoster(url = c.poster, contentDescription = c.title, iconSize = 44.dp)
+                        Box(
+                            Modifier
+                                .fillMaxHeight()
+                                .aspectRatio(2f / 3f)
+                                .clip(QMusicShapes.medium)
+                                .background(VideoColors.Chip),
+                        ) {
+                            FadeInPoster(url = c.poster, contentDescription = c.title, iconSize = 28.dp)
+                        }
+                        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    MovieHtmlParser.cleanMovieTitle(c.title) ?: c.title,
+                                    color = Color.White,
+                                    fontSize = if (tablet) 20.sp else 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = if (tablet) 24.sp else 22.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val meta = listOfNotNull(c.year, c.rating?.let { "IMDb $it" }).joinToString("  ·  ")
+                                if (meta.isNotEmpty()) Text(meta, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, maxLines = 1)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White)
+                                        .clickable { onWatch(c) }
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(QMusicIcons.Play, null, tint = Color.Black, modifier = Modifier.size(14.dp))
+                                    Text(watchLabel, color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                                val inList = isInList(c)
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.14f))
+                                        .clickable { onToggleList(c) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (inList) QMusicIcons.Check else QMusicIcons.Add,
+                                        if (inList) tr("In my list", "Listende") else tr("My list", "Listem"),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        Crossfade(targetState = card, animationSpec = tween(Motion.MEDIUM), label = "heroInfo") { c ->
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                Text(
-                    c.title,
-                    color = VideoColors.Text,
-                    fontSize = if (tablet) 22.sp else 20.sp,
-                    lineHeight = if (tablet) 27.sp else 25.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.3).sp,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val meta = listOfNotNull(c.rating?.let { "★ $it" }, c.year, c.qualityBadge).joinToString("  ·  ")
-                if (meta.isNotEmpty()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(meta, color = VideoColors.TextSecondary, fontSize = 12.sp, maxLines = 1)
-                }
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            val inList = isInList(card)
-            HeroAction(label = tr("My list", "Listem"), onClick = { onToggleList(card) }) {
-                Icon(if (inList) QMusicIcons.Check else QMusicIcons.Add, null, tint = VideoColors.Text, modifier = Modifier.size(22.dp))
-            }
-            Row(
-                modifier = Modifier
-                    .pressScale(0.95f)
-                    .clip(QMusicShapes.small)
-                    .background(Ink)
-                    .clickable { onWatch(card) }
-                    .padding(horizontal = 28.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(QMusicIcons.Play, null, tint = InkInverse, modifier = Modifier.size(17.dp))
-                Text(watchLabel, color = InkInverse, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            }
-            HeroAction(label = tr("Details", "Detay"), onClick = { onOpenDetails(card) }) {
-                Box(Modifier.size(22.dp).border(1.6.dp, VideoColors.Text, CircleShape), contentAlignment = Alignment.Center) {
-                    Text("i", color = VideoColors.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
         if (cards.size > 1) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                 cards.indices.forEach { i ->
-                    val selected = i == current
-                    val w by animateDpAsState(if (selected) 18.dp else 6.dp, tween(Motion.MEDIUM, easing = Motion.Emphasized), label = "heroDot")
                     Box(
                         Modifier
-                            .size(width = w, height = 6.dp)
+                            .padding(horizontal = 3.dp)
+                            .size(width = if (i == current) 14.dp else 5.dp, height = 5.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(if (selected) Ink else BorderHover)
-                            .clickable { scope.launch { state.animateScrollToItem(i) } },
+                            .background(if (i == current) VideoColors.Text else VideoColors.TextSecondary.copy(alpha = 0.4f)),
                     )
                 }
             }
@@ -2421,24 +2418,6 @@ private fun CinemaHeroCarousel(
     }
 }
 
-/** A small action under the showcase: an icon over its name. */
-@Composable
-private fun HeroAction(label: String, onClick: () -> Unit, icon: @Composable () -> Unit) {
-    Column(
-        modifier = Modifier
-            .pressScale(0.92f)
-            .clip(QMusicShapes.small)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        icon()
-        Text(label, color = VideoColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-    }
-}
-
-/** A round icon button on the film pages' top line. */
 @Composable
 private fun TopIconButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     Box(
@@ -2488,7 +2467,7 @@ private fun CinemaRow(
                     onWatchTogether = { onWatchTogether(card) },
                     progress = progressOf(card),
                     inList = inListOf(card),
-                    modifier = Modifier.width(if (tablet) 140.dp else 116.dp),
+                    modifier = Modifier.width(if (tablet) 128.dp else 100.dp),
                 )
             }
         }
@@ -2522,11 +2501,14 @@ internal fun matchesQuery(title: String, query: String): Boolean = foldTurkish(t
 private fun matchRank(text: String, query: String): Int? {
     val t = foldTurkish(text)
     val q = foldTurkish(query.trim())
+    // The exact name first ("Yeraltı" before "Yeraltı Canavarı 5"), then names that start with the words, and so on.
+    val name = foldTurkish(MovieHtmlParser.cleanMovieTitle(text) ?: text).trim()
     return when {
         q.isEmpty() -> null
-        t.startsWith(q) -> 0
-        t.split(' ', '-', ':', '.', ',').any { it.startsWith(q) } -> 1
-        q in t -> 2
+        name == q -> 0
+        t.startsWith(q) -> 1
+        t.split(' ', '-', ':', '.', ',').any { it.startsWith(q) } -> 2
+        q in t -> 3
         else -> null
     }
 }
@@ -2645,7 +2627,7 @@ private fun SavedMovieRow(
                 }
                 Column(
                     modifier = Modifier
-                        .width(108.dp)
+                        .width(100.dp)
                         .pressScale(0.97f)
                         .clip(shape)
                         .combinedClickable(onClick = { onOpen(movie) }, onLongClick = { menu = true }),
@@ -2673,7 +2655,7 @@ private fun SavedMovieRow(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        movie.title,
+                        MovieHtmlParser.cleanMovieTitle(movie.title) ?: movie.title,
                         color = VideoColors.Text,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -2731,37 +2713,7 @@ private fun MoviePosterTile(
                     Text(rating, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
             }
-            // Top-right quick 1-tap Watch Together
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-                    .clickable(onClick = onWatchTogether),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(QMusicIcons.Group, contentDescription = watchTogetherLabel, tint = Color.White, modifier = Modifier.size(14.dp))
-            }
-            // Bottom-left quality badge
-            card.qualityBadge?.let { q ->
-                Text(
-                    q,
-                    color = Color.White,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.6.sp,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(7.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color.Black.copy(alpha = 0.62f))
-                        .border(0.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 5.dp, vertical = 2.dp),
-                )
-            }
+            // The poster stays clean: no watch-together button or dubbing badge on it (both are on the film's page).
             // Bottom-right: in my list
             if (inList) {
                 Box(
@@ -2789,15 +2741,14 @@ private fun MoviePosterTile(
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
-            text = card.title,
+            text = MovieHtmlParser.cleanMovieTitle(card.title) ?: card.title,
             color = VideoColors.Text,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
-            lineHeight = 17.sp,
-            minLines = 2,
-            maxLines = 2,
+            lineHeight = 15.sp,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 2.dp),
         )
