@@ -826,6 +826,7 @@ class VideosController(
                         )
                     }
                 }
+                if (streams.isNotEmpty()) prefetchNextFilm(id, headers)
             },
             onFailure = { e ->
                 if (e is CancellationException) throw e
@@ -939,6 +940,24 @@ class VideosController(
     }
 
     /** Returns `(previousEpisode, nextEpisode)` for the currently playing TV series episode, or `(null, null)`. */
+    /**
+     * While a film or episode plays, what comes next is looked up in the background (the next episode, else the first
+     * related film), so moving on starts at once instead of waiting for the site. The answer waits in the film
+     * library's short-lived cache; nothing plays or downloads.
+     */
+    private fun prefetchNextFilm(id: String, headers: Map<String, String>) {
+        scope.launch {
+            delay(NEXT_FILM_PREFETCH_DELAY_MS)
+            val w = _watch.value?.takeIf { it.video.id == id } ?: return@launch
+            val next = adjacentMovieEpisodes(w).second?.pageUrl
+            if (next != null) {
+                movies.resolve(next, headers)
+            } else {
+                w.relatedMovies.firstOrNull()?.let { card -> movies.resolve(card.pageUrl, card.headers, hint = card) }
+            }
+        }
+    }
+
     fun adjacentMovieEpisodes(w: WatchState): Pair<MovieEpisode?, MovieEpisode?> {
         val activeUrl = w.movieActiveEpisodeUrl ?: externalUrlOf(w.video.id) ?: return null to null
         val ordered = w.movieEpisodesBySeason.values
@@ -2489,6 +2508,8 @@ class VideosController(
         const val KEY_RESUME = "video_resume"
         private const val KEY_MOVIE_RESUME = "movie_resume"
         private const val RESUME_MIN_LENGTH_MS = 120_000L
+        /** How long a film plays before what comes after it is looked up (its own start goes first). */
+        private const val NEXT_FILM_PREFETCH_DELAY_MS = 8_000L
         private const val RESUME_MIN_POSITION_MS = 10_000L
         private const val RESUME_END_MARGIN_MS = 20_000L
         private const val RESUME_KEPT = 80

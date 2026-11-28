@@ -1472,22 +1472,18 @@ private fun LazyListScope.movieWatchSections(
         }
         items(w.relatedMovies.size, key = { idx -> "watch-rel-${w.relatedMovies[idx].pageUrl}" }) { idx ->
             val card = w.relatedMovies[idx]
-            val shape = RoundedCornerShape(12.dp)
+            // A plain row, no box behind it: the poster and the words carry it.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = sidePad, vertical = 4.dp)
-                    .clip(shape)
-                    .background(VideoColors.Surface)
-                    .border(0.5.dp, com.qmusic.ui.theme.BorderSubtle, shape)
                     .clickable { controller.watchRelatedMovie(card) }
-                    .padding(10.dp),
+                    .padding(horizontal = sidePad, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(width = 52.dp, height = 74.dp)
+                        .size(width = 64.dp, height = 92.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(VideoColors.Chip),
                 ) {
@@ -1506,9 +1502,9 @@ private fun LazyListScope.movieWatchSections(
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        card.title,
+                        MovieHtmlParser.cleanMovieTitle(card.title) ?: card.title,
                         color = VideoColors.Text,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
