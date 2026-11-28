@@ -147,6 +147,15 @@ val DEFAULT_MOVIE_SOURCES = listOf(
         order = 1,
     ),
     MovieSource(
+        id = "showtv",
+        name = "Show TV",
+        baseUrl = "https://www.showtv.com.tr",
+        catalogPath = "/diziler",
+        searchPath = "/arama/oneriler?q={query}",
+        enabled = true,
+        order = 2,
+    ),
+    MovieSource(
         id = "diziyou",
         name = "Diziyou",
         baseUrl = "https://diziyou.net",

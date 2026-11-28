@@ -220,6 +220,15 @@ actual suspend fun fetchMovieCatalog(
         val target = pageUrlOverride?.takeIf { it.isNotBlank() } ?: MovieHtmlParser.buildSourceUrl(source, query)
         catalogCache[target]?.takeIf { now - it.at < CATALOG_TTL_MS }?.let { return@runCatching it.value }
 
+        val showTvPage = fetchShowTvCatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
+        if (showTvPage != null) {
+            if (showTvPage.items.isNotEmpty()) {
+                if (catalogCache.size > 60) catalogCache.clear()
+                catalogCache[target] = TimedEntry(now, showTvPage)
+            }
+            return@runCatching showTvPage
+        }
+
         val hdfcPage = fetchHdFilmCehennemiCatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
         if (hdfcPage != null) {
             if (catalogCache.size > 60) catalogCache.clear()
@@ -294,6 +303,13 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
 
         val html = fetched.body
         val finalUrl = fetched.finalUrl
+
+        resolveShowTvStreamOrNull(finalUrl, html, headers, scraperFetch)?.let { st ->
+            if (streamCache.size > 100) streamCache.clear()
+            streamCache[trimmed] = TimedEntry(now, st)
+            st.activeEpisodeUrl?.let { epUrl -> streamCache[epUrl] = TimedEntry(now, st) }
+            return@runCatching st
+        }
 
         resolveDiziyouStreamOrNull(finalUrl, html, headers, scraperFetch)?.let { dz ->
             if (streamCache.size > 100) streamCache.clear()
