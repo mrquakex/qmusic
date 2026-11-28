@@ -2544,7 +2544,8 @@ class VideosController(
 
 /** Plays at 720p when it can (a phone screen gains little from more), else the best below it, else whatever there is. */
 internal fun List<VideoQuality>.pickDefault(maxHeight: Int = 720): VideoQuality? =
-    firstOrNull { it.isLive }
+    // An adaptive playlist first: it lowers the quality by itself when the source cannot keep up, instead of stalling.
+    firstOrNull { it.isAdaptive }
         ?: filter { it.height in 1..maxHeight }.maxByOrNull { it.height * 100 + it.fps }
         ?: minByOrNull { it.height }
 

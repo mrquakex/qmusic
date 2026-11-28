@@ -1890,8 +1890,12 @@ internal suspend fun expandGenericHls(found: List<VideoQuality>, fetch: ScraperF
             return GenericStreamResult(streams = kept.map { if (isPlaylist && it.videoUrl == master.videoUrl) it.copy(isHls = true) else it })
         }
         val rest = kept.filterNot { it.videoUrl == master.videoUrl }
+        // The master itself goes first as "Auto": the player then moves between its qualities as the connection
+        // allows (a fixed 1080p stalls every few seconds on a slow film server). The single qualities follow for
+        // anyone who picks one.
+        val adaptive = master.copy(height = 0, audioUrl = null, isHls = true)
         return GenericStreamResult(
-            streams = (parsed.variants.map { it.copy(isHls = true) } + rest).distinctBy { it.videoUrl to it.audioUrl },
+            streams = (listOf(adaptive) + parsed.variants.map { it.copy(isHls = true) } + rest).distinctBy { it.videoUrl to it.audioUrl },
             audioTracks = parsed.audioTracks,
             defaultAudioTrackId = parsed.defaultAudioTrackId,
         )

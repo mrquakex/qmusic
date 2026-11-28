@@ -159,7 +159,10 @@ data class VideoQuality(
      */
     val isHls: Boolean = false,
 ) {
-    val label: String get() = if (isLive) "Auto" else if (height <= 0) "HD" else if (fps > 30) "${height}p$fps" else "${height}p"
+    /** The whole adaptive playlist (the player picks the quality as the connection allows), not one fixed quality. */
+    val isAdaptive: Boolean get() = isLive || (isHls && height <= 0)
+
+    val label: String get() = if (isAdaptive) "Auto" else if (height <= 0) "HD" else if (fps > 30) "${height}p$fps" else "${height}p"
 }
 
 /** One dubbed/original audio track offered alongside a video's separate picture streams. */
