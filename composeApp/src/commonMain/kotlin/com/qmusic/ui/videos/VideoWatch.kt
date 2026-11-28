@@ -316,6 +316,14 @@ fun WatchPage(
             val ambient = !com.qmusic.ui.theme.lightTheme
             val player: @Composable () -> Unit = {
                 val playerShape = if (wide) RoundedCornerShape(14.dp) else RoundedCornerShape(0.dp)
+                // A film wider than 16:9 gets a picture box of its own shape (no black bars above and below it); the box
+                // settles to that shape smoothly once the picture's size is known.
+                val aspect by (playback?.videoAspect ?: remember { kotlinx.coroutines.flow.MutableStateFlow<Float?>(null) }).collectAsState()
+                val boxRatio by androidx.compose.animation.core.animateFloatAsState(
+                    (aspect ?: (16f / 9f)).coerceIn(16f / 9f, 2.4f),
+                    tween(350, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                    label = "playerRatio",
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -351,7 +359,7 @@ fun WatchPage(
                             )
                         },
                 ) {
-                    PlayerBox(w, playback, s, controller, false, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(playerShape))
+                    PlayerBox(w, playback, s, controller, false, Modifier.fillMaxWidth().aspectRatio(boxRatio).clip(playerShape))
                 }
             }
             val layer = Modifier

@@ -259,6 +259,15 @@ actual suspend fun fetchMovieCatalog(
             return@runCatching starPage
         }
 
+        val diziFilmPage = fetchDiziFilmCatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
+        if (diziFilmPage != null) {
+            if (diziFilmPage.items.isNotEmpty()) {
+                if (catalogCache.size > 60) catalogCache.clear()
+                catalogCache[target] = TimedEntry(now, diziFilmPage)
+            }
+            return@runCatching diziFilmPage
+        }
+
         val puhuPage = fetchPuhuCatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
         if (puhuPage != null) {
             if (puhuPage.items.isNotEmpty()) {
@@ -382,6 +391,13 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
             streamCache[trimmed] = TimedEntry(now, sr)
             sr.activeEpisodeUrl?.let { epUrl -> streamCache[epUrl] = TimedEntry(now, sr) }
             return@runCatching sr
+        }
+
+        resolveDiziFilmStreamOrNull(finalUrl, html, headers, scraperFetch)?.let { df ->
+            if (streamCache.size > 100) streamCache.clear()
+            streamCache[trimmed] = TimedEntry(now, df)
+            df.activeEpisodeUrl?.let { epUrl -> streamCache[epUrl] = TimedEntry(now, df) }
+            return@runCatching df
         }
 
         resolvePuhuStreamOrNull(finalUrl, html, headers, scraperFetch)?.let { ph ->

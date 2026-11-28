@@ -74,6 +74,36 @@ class FullHdSourceTest {
     }
 
     @Test
+    fun decodesTheNewerVodPlayerPage() {
+        val page = """
+            sources = [{
+              "default": true,
+              "file": av('/AkUPx3WwBVcqtkT8hjRlN3VwBFeqpUZ2lUMjpXZ1UWNI5mT5lEWP5kNJh2NEd0WVtmVVZ1VGhFeypUZUNnMjNjQzUFVI1WZHF1Vl10WHRGWmFHWz1lMm1VeZZlVzgkYMlVbkx0VGh1TqVjV482VnF1T8VmYY1WZ59GWmhVby80MzUTT5xDSj1nNFJFNH13T3V1Mb1XZZVWc3wmT8xjeOljTKZWMUtkY'),
+              "label": "0", "type": "hls"
+            }];
+            jwSetup.tracks = [{"kind":"captions","file":"https:\/\/subs.test\/a\/1.vtt","label":"Türkçe","default":true}];
+        """.trimIndent()
+        val url = assertNotNull(FullHdSource.decodeVodStream(page))
+        assertTrue(url.startsWith("https://s2.imgscdn7178.shop/mv/"))
+        val captions = FullHdSource.parseVodCaptions(page, "https://rapidvid.org/vod/x")
+        assertEquals(1, captions.size)
+        assertEquals("https://subs.test/a/1.vtt", captions[0].url)
+        assertEquals("Türkçe", captions[0].label)
+    }
+
+    @Test
+    fun theSameSeriesOnDizidadAndDiziyouShowsOnce() {
+        val merged = mergeSameFilms(
+            listOf(
+                MovieCard(title = "Mahsun J izle", pageUrl = "https://www.dizidad.com/diziler/mahsun-j-izle-hd1/", year = "2024", rating = "8.0"),
+                MovieCard(title = "Mahsun J", pageUrl = "https://diziyou.net/dizi/mahsun-j/", year = "2024", rating = "8.1", poster = "https://x.test/p.jpg"),
+            ),
+        )
+        assertEquals(1, merged.size)
+        assertEquals("https://x.test/p.jpg", merged[0].poster)
+    }
+
+    @Test
     fun theSameFilmFromTwoSourcesShowsOnce() {
         val merged = mergeSameFilms(
             listOf(

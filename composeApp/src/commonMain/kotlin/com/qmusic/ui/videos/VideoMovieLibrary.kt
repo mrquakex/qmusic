@@ -535,6 +535,8 @@ private val SERIES_SITES = listOf(
 
 internal fun isSeriesCard(card: MovieCard): Boolean {
     val host = card.pageUrl.substringAfter("://").substringBefore('/').lowercase()
+    // A site with both series and films (DiziFilmizle) tells them by the folder in the address.
+    if ("dizifilmizle" in host) return "/dizi/" in card.pageUrl.lowercase()
     return SERIES_SITES.any { it in host }
 }
 

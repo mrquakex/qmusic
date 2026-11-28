@@ -211,6 +211,9 @@ actual suspend fun fetchMovieCatalog(
         fetchStarCatalogOrNull(source, query, pageUrlOverride, customHeaders, desktopScraperFetch)?.let {
             return@runCatching it
         }
+        fetchDiziFilmCatalogOrNull(source, query, pageUrlOverride, customHeaders, desktopScraperFetch)?.let {
+            return@runCatching it
+        }
         fetchPuhuCatalogOrNull(source, query, pageUrlOverride, customHeaders, desktopScraperFetch)?.let {
             return@runCatching it
         }
@@ -270,6 +273,9 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
         }
         resolveStarStreamOrNull(finalUrl, html, headers, desktopScraperFetch)?.let { sr ->
             return@runCatching sr
+        }
+        resolveDiziFilmStreamOrNull(finalUrl, html, headers, desktopScraperFetch)?.let { df ->
+            return@runCatching df
         }
         resolvePuhuStreamOrNull(finalUrl, html, headers, desktopScraperFetch)?.let { ph ->
             return@runCatching ph

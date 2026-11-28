@@ -77,6 +77,8 @@ internal class ExoVideoPlayback(context: Context) : VideoPlayback {
     override val error: StateFlow<String?> = _error.asStateFlow()
     private val _picture = MutableStateFlow(false)
     override val showingPicture: StateFlow<Boolean> = _picture.asStateFlow()
+    private val _aspect = MutableStateFlow<Float?>(null)
+    override val videoAspect: StateFlow<Float?> = _aspect.asStateFlow()
     private val _rebuffers = MutableStateFlow(0)
     override val rebuffers: StateFlow<Int> = _rebuffers.asStateFlow()
 
@@ -185,6 +187,12 @@ internal class ExoVideoPlayback(context: Context) : VideoPlayback {
 
             override fun onRenderedFirstFrame() {
                 _picture.value = true
+            }
+
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    _aspect.value = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                }
             }
 
             override fun onPlaybackStateChanged(state: Int) {

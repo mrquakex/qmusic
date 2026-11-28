@@ -219,6 +219,15 @@ val DEFAULT_MOVIE_SOURCES = listOf(
         order = 3,
     ),
     MovieSource(
+        id = "dizifilmizle",
+        name = "DiziFilmizle",
+        baseUrl = "https://dizifilmizle.to",
+        catalogPath = "/",
+        searchPath = "/api/search?q={query}",
+        enabled = true,
+        order = 2,
+    ),
+    MovieSource(
         id = "puhutv",
         name = "puhutv",
         baseUrl = "https://puhutv.com",

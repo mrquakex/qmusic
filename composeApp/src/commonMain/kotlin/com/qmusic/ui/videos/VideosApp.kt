@@ -495,7 +495,8 @@ private fun androidx.compose.foundation.layout.BoxScope.FloatingMiniPlayer(
             .onSizeChanged { card = it }
             .shadow(14.dp, RoundedCornerShape(10.dp))
             .clip(RoundedCornerShape(10.dp))
-            .background(InkInverse)
+            // What sits on a picture is the same in every theme: black behind it, white controls on it.
+            .background(Color.Black)
             .pointerInput(minX, minY) {
                 detectDragGestures(
                     onDragEnd = { offset = Offset(if (offset.x < minX / 2) minX else 0f, offset.y) },
@@ -510,17 +511,17 @@ private fun androidx.compose.foundation.layout.BoxScope.FloatingMiniPlayer(
         if (playback != null && w.quality != null) VideoPlaybackSurface(playback, Modifier.fillMaxSize())
         Box(
             Modifier.fillMaxWidth().height(44.dp).background(
-                androidx.compose.ui.graphics.Brush.verticalGradient(listOf(InkInverse.copy(alpha = 0.55f), Color.Transparent)),
+                androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)),
             ),
         )
         IconButton(onClick = { playback?.togglePlay() }, modifier = Modifier.align(Alignment.TopStart).size(40.dp)) {
-            Icon(if (playing) QMusicIcons.Pause else QMusicIcons.Play, contentDescription = if (playing) com.qmusic.ui.A11y.pause else com.qmusic.ui.A11y.play, tint = Ink, modifier = Modifier.size(22.dp))
+            Icon(if (playing) QMusicIcons.Pause else QMusicIcons.Play, contentDescription = if (playing) com.qmusic.ui.A11y.pause else com.qmusic.ui.A11y.play, tint = Color.White, modifier = Modifier.size(22.dp))
         }
         IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).size(40.dp)) {
-            Icon(QMusicIcons.Close, contentDescription = com.qmusic.ui.A11y.close, tint = Ink, modifier = Modifier.size(20.dp))
+            Icon(QMusicIcons.Close, contentDescription = com.qmusic.ui.A11y.close, tint = Color.White, modifier = Modifier.size(20.dp))
         }
         val fraction = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
-        Box(modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Ink.copy(alpha = 0.25f))) {
+        Box(modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = 0.25f))) {
             Box(modifier = Modifier.fillMaxWidth(fraction).height(3.dp).background(VideoColors.Red))
         }
     }

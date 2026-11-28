@@ -1530,7 +1530,19 @@ internal object MovieHtmlParser {
             ?.let { STRIP_TAGS.replace(it, " ") }
         val meta = META_DESC.find(html)?.groupValues?.getOrNull(1)
             ?: META_DESC_REV.find(html)?.groupValues?.getOrNull(1)
-        return (ld ?: overview ?: meta)?.let(::decodeEntities)?.replace("\\n", " ")?.replace(Regex("\\s+"), " ")?.trim()?.take(420)?.takeIf { it.length >= 12 }
+        return (ld ?: overview ?: meta)?.let(::decodeEntities)?.replace("\\n", " ")?.replace(Regex("\\s+"), " ")?.trim()
+            ?.let(::withoutSiteBlurb)?.take(420)?.takeIf { it.length >= 12 }
+    }
+
+    /**
+     * A site's own advertising in front of the story ("Mahsun J izle, 2024 Yapımı Mahsun J dizisinin tüm bölümleri full
+     * hd tek parça olarak dizidad.com farkıyla sizlerle, Mahsun, İstanbul'da...") goes; the story stays. Only a lead
+     * that names the site's address is cut, and only when something is left after it.
+     */
+    internal fun withoutSiteBlurb(text: String): String {
+        val lead = Regex("""(?is)^(?:[^.]{0,200}?)\b[a-z0-9-]+\.(?:com|net|org|tv|vip|now|cc|co)(?:\.tr)?\b[^,.]{0,60}[,.]\s*""").find(text) ?: return text
+        val rest = text.substring(lead.range.last + 1).trim()
+        return if (rest.length >= 40) rest else text
     }
 
     fun extractYear(html: String): String? =

@@ -23,6 +23,9 @@ interface VideoPlayback {
     /** The first frame of what was loaded last is drawn (until then the page shows the video's picture). */
     val showingPicture: StateFlow<Boolean> get() = kotlinx.coroutines.flow.MutableStateFlow(true)
 
+    /** The picture's real width over height once it is known (a film is often wider than 16:9), else null. */
+    val videoAspect: StateFlow<Float?> get() = kotlinx.coroutines.flow.MutableStateFlow(null)
+
     /** Plays [quality] from [startMs]; picture and sound are merged when they are separate streams. */
     fun load(
         quality: VideoQuality,

@@ -65,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -168,11 +169,42 @@ internal val MOVIE_SHELVES = listOf(
         "tv-series", "TURKISH SERIES ON TV", "KANALLARDA YERLİ DİZİLER",
         listOf("showtv.com.tr", "startv.com.tr", "kanald.com.tr", "atv.com.tr", "nowtv.com.tr", "trt1.com.tr", "puhutv.com"),
     ),
-    MovieShelf("foreign-series", "FOREIGN SERIES", "YABANCI DİZİLER", listOf("diziyou.net")),
+    MovieShelf("foreign-series", "FOREIGN SERIES", "YABANCI DİZİLER", listOf("dizifilmizle.to", "diziyou.net")),
     MovieShelf("films", "MORE FILMS", "DAHA FAZLA FİLM", listOf("filmmodu.cc", "hdfilmcehennemi.vip", "fullhdfilmizlesene.now")),
     MovieShelf("series-archive", "TURKISH SERIES ARCHIVE", "YERLİ DİZİ ARŞİVİ", listOf("dizidad.com")),
     MovieShelf("shows", "SHOWS", "YARIŞMA VE PROGRAMLAR", listOf("tv8.com.tr")),
 )
+
+/**
+ * Which parts of the film home came in during this visit, and how many came together just now. A part rises and fades
+ * in once (the rows one after another, a beat apart), not again each time it scrolls back; leaving the Film section and
+ * coming back plays it again.
+ */
+private class RevealGate {
+    val seen = HashSet<String>()
+    var wave = 0
+}
+
+private val revealGate = RevealGate()
+
+/** The part [key] fading in and rising a little, once per visit, a short beat after the one before it. */
+@Composable
+private fun Modifier.revealOnce(key: String): Modifier {
+    val first = remember(key) { revealGate.seen.add(key) }
+    val beat = remember(key) { if (first) (revealGate.wave++).coerceAtMost(5) * 70 else 0 }
+    val progress = remember(key) { androidx.compose.animation.core.Animatable(if (first) 0f else 1f) }
+    LaunchedEffect(key) {
+        if (first) {
+            delay(beat.toLong())
+            progress.animateTo(1f, tween(Motion.LONG + 100, easing = Motion.EmphasizedDecelerate))
+        }
+    }
+    return this.graphicsLayer {
+        val v = progress.value
+        alpha = v
+        translationY = (1f - v) * 28.dp.toPx()
+    }
+}
 
 internal fun movieGridColumnCount(widthDp: Float): Int = when {
     widthDp >= 1100f -> 5
@@ -202,6 +234,10 @@ internal fun MoviesTab(
     val x = s.extras()
     val english = s == VideoStrings.English
     val scope = rememberCoroutineScope()
+    // The home's parts come in one after another; the beat count starts over a moment after each wave, and the whole
+    // set is forgotten when the section is left (so coming back plays it again).
+    DisposableEffect(Unit) { onDispose { revealGate.seen.clear(); revealGate.wave = 0 } }
+    LaunchedEffect(Unit) { while (true) { delay(600); revealGate.wave = 0 } }
     val activeSources = remember(sources) { effectiveMovieSources(sources) }
     // A film its own site has no video for is looked for on these.
     LaunchedEffect(activeSources) { controller.movies.sources = activeSources }
@@ -212,6 +248,8 @@ internal fun MoviesTab(
     // (the other sources fill the shelves below and every search).
     val activeSource = remember(activeSources) { primaryMovieSource(activeSources) }
 
+    // The film the home's band shows now: the top of the page takes its colours from that poster.
+    var heroFocus by remember { mutableStateOf<MovieCard?>(null) }
     var linkDialogOpen by remember { mutableStateOf(false) }
     var selectedCard by remember { mutableStateOf<MovieCard?>(null) }
 
@@ -637,6 +675,34 @@ internal fun MoviesTab(
     val searchIdle = cinema && page == FilmPage.SEARCH && submittedQuery.isBlank() && localQuery == null && selectedGenreUrl == null
 
     BoxWithConstraints(Modifier.fillMaxSize().background(VideoColors.Background)) {
+        // Colour from the film in the band: its poster, blurred, glows from the top of the page and fades into it; it
+        // slides away as the page scrolls and crossfades when the band turns to the next film.
+        val washPoster = if (cinema && page == FilmPage.HOME) heroFocus?.poster else null
+        if (washPoster != null) {
+            val scrolled by remember { derivedStateOf { if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else 9999f } }
+            Crossfade(targetState = washPoster, animationSpec = tween(900), label = "heroWash") { poster ->
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(360.dp)
+                        .graphicsLayer {
+                            translationY = -scrolled
+                            alpha = (1f - scrolled / 760f).coerceIn(0f, 1f)
+                        },
+                ) {
+                    AsyncImage(
+                        model = poster,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blur(48.dp)
+                            .graphicsLayer { alpha = if (com.qmusic.ui.theme.lightTheme) 0.55f else 0.4f },
+                    )
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, VideoColors.Background))))
+                }
+            }
+        }
         // Search results come three to a row on a phone, so a screen shows many of them; browsing keeps big posters.
         val cols = movieGridColumnCount(maxWidth.value).let { if (cinema && page == FilmPage.SEARCH) maxOf(it, 3) else it }
 
@@ -651,12 +717,25 @@ internal fun MoviesTab(
             // counts or source names on it.
             // The search page has no heading: its search box is the top of the page.
             if (!(cinema && page == FilmPage.SEARCH)) item(key = "cinema-heading") {
+              Column(Modifier.revealOnce("heading")) {
+                if (cinema) {
+                    // The app's written logo on top, as on the music, the messages and the other video pages, with the
+                    // search beside it.
+                    Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f).padding(start = 4.dp), contentAlignment = Alignment.CenterStart) {
+                            com.qmusic.ui.theme.NuveloWordmark(letterHeight = if (tablet) 20.dp else 18.dp, color = VideoColors.Text)
+                        }
+                        if (page == FilmPage.HOME) {
+                            TopIconButton(QMusicIcons.Search, tr("Search", "Ara")) { mem.page.value = FilmPage.SEARCH }
+                        }
+                    }
+                }
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = if (cinema) 0.dp else 6.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(
+                        if (!cinema || page == FilmPage.LIBRARY) Text(
                             when (page) {
                                 FilmPage.HOME -> x.tabMovies
                                 FilmPage.SEARCH -> tr("Search", "Ara")
@@ -686,10 +765,8 @@ internal fun MoviesTab(
                             )
                         }
                     }
-                    if (cinema && page == FilmPage.HOME) {
-                        TopIconButton(QMusicIcons.Search, tr("Search", "Ara")) { mem.page.value = FilmPage.SEARCH }
-                    }
                 }
+              }
             }
 
             if (cinema && page == FilmPage.LIBRARY) {
@@ -950,6 +1027,7 @@ internal fun MoviesTab(
                             onToggleList = { library.toggleFavorite(it) },
                             onOpenDetails = { selectedCard = it },
                             onWatch = { watch(it) },
+                            onFocus = { heroFocus = it },
                         )
                     }
                 }
@@ -1995,22 +2073,32 @@ private fun MetaChip(text: String, strong: Boolean = false) {
 
 @Composable
 private fun SectionCaption(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text,
-        color = VideoColors.TextSecondary,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 1.2.sp,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier,
-    )
+    // A small bar in the app's own ink leads each caption.
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(width = 3.dp, height = 13.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Ink.copy(alpha = 0.55f)),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text,
+            color = VideoColors.Text.copy(alpha = 0.78f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.2.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /** Monochrome pill: ink-filled when selected, quiet chip otherwise; colours glide between the two. */
 @Composable
 private fun CinemaPill(text: String, selected: Boolean, quiet: Boolean = false, onClick: () -> Unit) {
     val spec = tween<Color>(Motion.MEDIUM, easing = Motion.Emphasized)
+    // The app's own colour: ink-filled when chosen, a quiet chip otherwise.
     val idleBg = if (quiet) Color.Transparent else VideoColors.Chip
     val bg by animateColorAsState(if (selected) Ink else idleBg, spec, label = "pillBg")
     val fg by animateColorAsState(if (selected) InkInverse else VideoColors.Text, spec, label = "pillFg")
@@ -2301,10 +2389,13 @@ private fun CinemaFeaturedBanner(
     onToggleList: (MovieCard) -> Unit,
     onOpenDetails: (MovieCard) -> Unit,
     onWatch: (MovieCard) -> Unit,
+    /** Which film the band shows now: the page behind takes its colours from that poster. */
+    onFocus: (MovieCard) -> Unit = {},
 ) {
     fun tr(en: String, tr: String) = if (english) en else tr
     val state = rememberLazyListState()
     val current by remember { derivedStateOf { state.firstVisibleItemIndex + if (state.firstVisibleItemScrollOffset > 0) 1 else 0 } }
+    LaunchedEffect(cards, current) { cards.getOrNull(current)?.let(onFocus) }
     LaunchedEffect(cards, current) {
         if (cards.size < 2) return@LaunchedEffect
         delay(HERO_ROTATE_MS)
@@ -2312,7 +2403,14 @@ private fun CinemaFeaturedBanner(
     }
     val height = if (tablet) 230.dp else 190.dp
     val shape = QMusicShapes.large
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    // The poster behind the band drifts in a slow, endless zoom, so the band is never still.
+    val zoom by rememberInfiniteTransition(label = "heroZoom").animateFloat(
+        initialValue = 1f,
+        targetValue = 1.16f,
+        animationSpec = infiniteRepeatable(tween(16_000, easing = LinearEasing), androidx.compose.animation.core.RepeatMode.Reverse),
+        label = "heroZoomValue",
+    )
+    Column(modifier = Modifier.revealOnce("hero"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         LazyRow(
             state = state,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2324,6 +2422,7 @@ private fun CinemaFeaturedBanner(
                     modifier = Modifier
                         .fillParentMaxWidth()
                         .height(height)
+                        .pressScale(0.98f)
                         .clip(shape)
                         .background(VideoColors.Surface)
                         .clickable { onOpenDetails(c) },
@@ -2332,7 +2431,7 @@ private fun CinemaFeaturedBanner(
                         model = c.poster,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.matchParentSize().blur(28.dp).graphicsLayer { alpha = 0.55f },
+                        modifier = Modifier.matchParentSize().blur(28.dp).graphicsLayer { alpha = 0.55f; scaleX = zoom; scaleY = zoom },
                     )
                     Box(
                         Modifier.matchParentSize().background(
@@ -2370,6 +2469,7 @@ private fun CinemaFeaturedBanner(
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Row(
                                     modifier = Modifier
+                                        .pressScale(0.92f)
                                         .clip(RoundedCornerShape(50))
                                         .background(Color.White)
                                         .clickable { onWatch(c) }
@@ -2459,7 +2559,7 @@ private fun CinemaRow(
     progressOf: (MovieCard) -> Float = { 0f },
     inListOf: (MovieCard) -> Boolean = { false },
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = Modifier.revealOnce("row-$caption"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             SectionCaption(caption, modifier = Modifier.weight(1f))
             if (seeAllLabel != null && onSeeAll != null) {
@@ -2606,7 +2706,7 @@ private fun SavedMovieRow(
     removeLabel: String,
     onRemove: (SavedMovie) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = Modifier.revealOnce("saved-$caption"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             SectionCaption(caption, modifier = Modifier.weight(1f))
             if (action != null) {

@@ -127,6 +127,11 @@ internal object FullHdSource {
      */
     fun decodeAtomPlayerConfig(html: String): String? {
         val raw = ATOM_P8.find(html)?.groupValues?.get(1) ?: return null
+        return decodeAtomString(raw)
+    }
+
+    /** The player's own decoder: reversed, Base64, each character moved back by the key "K9L", Base64 again. */
+    private fun decodeAtomString(raw: String): String? {
         val first = decodeBase64String(raw.reversed()) ?: return null
         val key = "K9L"
         val shifted = buildString(first.length) {
@@ -134,6 +139,39 @@ internal object FullHdSource {
         }
         return decodeBase64String(shifted)
     }
+
+    private val VOD_FILE = Regex("""["']file["']\s*:\s*av\(\s*['"]([A-Za-z0-9+/=_-]+)['"]\s*\)""")
+    private val VOD_TRACK = Regex("""(?s)\{[^{}]*"file"\s*:\s*"([^"]+\.(?:vtt|srt)[^"]*)"[^{}]*\}""")
+    private val VOD_LABEL = Regex(""""label"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+
+    /**
+     * The newer rapidvid player page (`/vod/...`): no `window._p8`, its HLS master is `"file": av('...')` in the JW Player
+     * setup, hidden with the same decoder. Null for any other page.
+     */
+    fun decodeVodStream(html: String): String? {
+        val raw = VOD_FILE.find(html)?.groupValues?.get(1) ?: return null
+        return decodeAtomString(raw)?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
+    }
+
+    /** The subtitle files of that page (`jwSetup.tracks`). */
+    fun parseVodCaptions(html: String, playerUrl: String): List<VideoCaption> {
+        val out = ArrayList<VideoCaption>()
+        VOD_TRACK.findAll(html).forEach { t ->
+            val url = resolveUrl(playerUrl, t.groupValues[1].replace("\\/", "/")) ?: return@forEach
+            val label = VOD_LABEL.find(t.value)?.groupValues?.get(1)?.let { decodeJsonEscapes(it) }?.trim().orEmpty().ifEmpty { "Türkçe" }
+            val folded = label.lowercase()
+            val lang = when {
+                folded.contains("ingilizce") || folded.contains("english") -> "en"
+                folded.contains("forced") || folded.contains("zorunlu") -> "tr-forced"
+                else -> "tr"
+            }
+            out += VideoCaption(language = lang, label = label, url = url, auto = false, mimeType = if (url.endsWith(".srt", true)) "application/x-subrip" else "text/vtt")
+        }
+        return out.distinctBy { it.url }
+    }
+
+    private fun decodeJsonEscapes(s: String): String =
+        Regex("""\\u([0-9a-fA-F]{4})""").replace(s) { it.groupValues[1].toInt(16).toChar().toString() }.replace("\\/", "/")
 
     /** From an atom player's settings: its HLS address (`cm`, H.264) and its subtitle files (`ct`). */
     fun parseAtomPlayerConfig(json: String, playerUrl: String): Pair<String?, List<VideoCaption>> {
@@ -188,7 +226,16 @@ internal suspend fun resolveFullHdStreamOrNull(
                         captions = captions,
                     )
                 } else {
-                    resolveGenericStreams(res.finalUrl, res.body, headers, fetch, maxDepth = 2, maxPerLevel = 3, expandHls = false)
+                    val vod = FullHdSource.decodeVodStream(res.body)
+                    if (vod != null) {
+                        val streamHeaders = headers + ("Referer" to MovieHtmlParser.originOf(res.finalUrl) + "/")
+                        GenericStreamResult(
+                            streams = listOf(VideoQuality(height = 1080, fps = 25, videoUrl = vod, audioUrl = null, isLive = false, headers = streamHeaders, isHls = true)),
+                            captions = FullHdSource.parseVodCaptions(res.body, res.finalUrl),
+                        )
+                    } else {
+                        resolveGenericStreams(res.finalUrl, res.body, headers, fetch, maxDepth = 2, maxPerLevel = 3, expandHls = false)
+                    }
                 }
             }
         }.awaitAll()
