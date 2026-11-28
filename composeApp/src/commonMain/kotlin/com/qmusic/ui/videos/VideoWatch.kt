@@ -570,7 +570,15 @@ private fun PlayerBox(w: WatchState, playback: VideoPlayback?, s: VideoStrings, 
         when {
             playback == null -> Overlay(s.desktopWatch)
             w.streamError || playError != null ->
-                Overlay(if (w.streamUnavailable && playError == null) s.extras().movieUnavailable else s.streamError, s.retry) { controller.retryStream() }
+                // The player's own reason in a few words, so a report tells whether the source or the app failed.
+                Overlay(
+                    when {
+                        w.streamUnavailable && playError == null -> s.extras().movieUnavailable
+                        playError != null -> s.streamError + "\n(" + playError.removePrefix("ERROR_CODE_") + ")"
+                        else -> s.streamError
+                    },
+                    s.retry,
+                ) { controller.retryStream() }
             starting || w.streamLoading || (buffering && !isPlaying) -> Box(Modifier.fillMaxSize(), Alignment.Center) { PlayerSpinner() }
         }
         if (playback != null && w.quality != null && !w.streamError) {
@@ -1505,10 +1513,10 @@ private fun LazyListScope.movieWatchSections(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    // Never the site's name: the person does not pick or see sources.
                     val meta = listOfNotNull(
                         card.rating?.let { "IMDb $it" },
                         card.year,
-                        card.sourceName.takeIf { it.isNotBlank() },
                     ).joinToString(" · ")
                     if (meta.isNotEmpty()) {
                         Text(meta, color = VideoColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

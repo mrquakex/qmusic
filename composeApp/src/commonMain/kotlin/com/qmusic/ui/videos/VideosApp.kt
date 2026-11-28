@@ -207,6 +207,14 @@ fun VideosApp(
             controller.standInPlaying()
         }
     }
+    // A film the player cannot play (the source's server refused it, or sent something it cannot read) is not left
+    // on an error: the controller tries the page's other players, then the same film on the other sources.
+    val filmPlayError = playback?.error?.collectAsState()?.value
+    LaunchedEffect(watch?.video?.id, watch?.quality?.videoUrl, filmPlayError) {
+        val w = watch ?: return@LaunchedEffect
+        if (filmPlayError == null || !isExternalVideoId(w.video.id) || w.quality?.isLive != false) return@LaunchedEffect
+        controller.standInPlaying()
+    }
     // Where the video is, kept every few seconds so it can be picked up again.
     LaunchedEffect(watch?.video?.id, playback) {
         val id = watch?.video?.id ?: return@LaunchedEffect
