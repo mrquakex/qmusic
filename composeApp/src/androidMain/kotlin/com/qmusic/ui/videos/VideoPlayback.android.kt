@@ -267,7 +267,8 @@ internal class ExoVideoPlayback(context: Context) : VideoPlayback {
         // (a hand-built subtitle source is refused with a runtime error).
         val track = caption?.takeIf { !quality.isLive }?.let {
             MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(it.url))
-                .setMimeType(it.mimeType)
+                // Sites call every subtitle "text/vtt", but some send SubRip (.srt): the file's own name decides.
+                .setMimeType(subtitleMimeType(it.url, it.mimeType))
                 .setLanguage(it.language)
                 .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                 .build()
@@ -437,6 +438,18 @@ internal class ExoVideoPlayback(context: Context) : VideoPlayback {
         const val AHEAD_KEEP_MS = 8_000L
         const val FILM_AHEAD_KEEP_MS = 30_000L
         const val LOAD_RETRIES = 6
+    }
+}
+
+/** A subtitle file's type from its own name (.srt, .ass, .ttml...), else the type its source gave. */
+private fun subtitleMimeType(url: String, declared: String): String {
+    val path = url.substringBefore('?').substringBefore('#').lowercase()
+    return when {
+        path.endsWith(".srt") -> MimeTypes.APPLICATION_SUBRIP
+        path.endsWith(".ass") || path.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+        path.endsWith(".ttml") || path.endsWith(".dfxp") || path.endsWith(".xml") -> MimeTypes.APPLICATION_TTML
+        path.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+        else -> declared
     }
 }
 
