@@ -138,6 +138,15 @@ val DEFAULT_MOVIE_SOURCES = listOf(
         order = 2,
     ),
     MovieSource(
+        id = "fullhdfilmizlesene",
+        name = "FullHDFilmizlesene",
+        baseUrl = "https://www.fullhdfilmizlesene.now",
+        catalogPath = "/",
+        searchPath = "/arama/{query}",
+        enabled = true,
+        order = 1,
+    ),
+    MovieSource(
         id = "diziyou",
         name = "Diziyou",
         baseUrl = "https://diziyou.net",

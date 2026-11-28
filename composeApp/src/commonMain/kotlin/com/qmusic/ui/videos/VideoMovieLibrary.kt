@@ -300,11 +300,22 @@ internal class MovieLibrary(
      * The playable streams of a film page. The detail sheet starts this as it opens; pressing Watch then waits for the
      * same lookup (or takes its answer) instead of starting again. Stream addresses expire, so an answer is kept briefly.
      */
-    suspend fun resolve(url: String, headers: Map<String, String>): Result<ResolvedMovieStream> {
+    suspend fun resolve(url: String, headers: Map<String, String>, hint: MovieCard? = null): Result<ResolvedMovieStream> {
         streams[url]?.takeIf { it.at.elapsedNow() < STREAM_LIFETIME }?.let { return Result.success(it.stream) }
         val lookup = streamsLoading.getOrPut(url) {
             scope.async {
-                resolveExternalMovie(url, headers).map { r -> withElsewhere(url, withYouTube(r)) }.onSuccess { r ->
+                val first = resolveExternalMovie(url, headers).map { r -> withElsewhere(url, withYouTube(r)) }
+                val own = first.getOrNull()
+                // The page did not open, or had nothing to play at all: the film is looked for by its name elsewhere,
+                // and that source's page is taken whole (this one gave nothing to show).
+                val result = if (hint != null && (own == null || own.streams.isEmpty() && !own.unavailable)) {
+                    val asked = own ?: ResolvedMovieStream(title = hint.title, year = hint.year)
+                    elsewhere(url, asked.copy(title = asked.title ?: hint.title, year = asked.year ?: hint.year), whole = true)
+                        ?.let { Result.success(it) } ?: first
+                } else {
+                    first
+                }
+                result.onSuccess { r ->
                     if (r.streams.isEmpty()) return@onSuccess
                     val entry = StreamEntry(TimeSource.Monotonic.markNow(), r)
                     streams.remove(url)
@@ -372,12 +383,7 @@ internal class MovieLibrary(
         return FilmTarget(name, r.year?.let { YEAR.find(it)?.value }, season, episode)
     }
 
-    /** One name for one film whatever a site adds to it: no Turkish marks, no year, no "izle", letters and digits only. */
-    private fun filmKey(title: String): String =
-        foldTurkish(MovieHtmlParser.cleanMovieTitle(title) ?: title)
-            .replace(Regex("""\(\d{4}\)"""), " ")
-            .replace(Regex("""\b(?:izle|full|hd|turkce|dublaj|altyazili)\b"""), " ")
-            .filter { it.isLetterOrDigit() }
+    private fun filmKey(title: String): String = movieTitleKey(title)
 
     private fun sameFilm(card: MovieCard, target: FilmTarget): Boolean {
         val key = filmKey(target.name)
@@ -407,7 +413,7 @@ internal class MovieLibrary(
      * matches are tried in the sources' order. Only the playable parts are taken; what the page shows (its episodes,
      * its source) stays [r]'s.
      */
-    private suspend fun elsewhere(url: String, r: ResolvedMovieStream): ResolvedMovieStream? {
+    private suspend fun elsewhere(url: String, r: ResolvedMovieStream, whole: Boolean = false): ResolvedMovieStream? {
         val target = targetOf(url, r) ?: return null
         val here = MovieHtmlParser.originOf(url)
         val others = sources.ifEmpty { DEFAULT_MOVIE_SOURCES }
@@ -423,6 +429,7 @@ internal class MovieLibrary(
             for (page in pages) {
                 val card = page?.items?.firstOrNull { sameFilm(it, target) } ?: continue
                 val alt = playableOf(card, target) ?: continue
+                if (whole) return@withTimeoutOrNull alt
                 return@withTimeoutOrNull r.copy(
                     streams = alt.streams,
                     captions = alt.captions,
@@ -466,6 +473,34 @@ internal class MovieLibrary(
     }
 }
 
+/** One name for one film whatever a site adds to it: no Turkish marks, no year, no "izle", letters and digits only. */
+internal fun movieTitleKey(title: String): String =
+    foldTurkish(MovieHtmlParser.cleanMovieTitle(title) ?: title)
+        .replace(Regex("""\(\d{4}\)"""), " ")
+        .replace(Regex("""\b(?:izle|full|hd|turkce|dublaj|altyazili)\b"""), " ")
+        .filter { it.isLetterOrDigit() }
+
+/**
+ * The same film found on several sources, once: the first card stays (the sources come in their order), and it is
+ * filled in with what the others knew (poster, year, rating).
+ */
+internal fun mergeSameFilms(cards: List<MovieCard>): List<MovieCard> {
+    val byKey = LinkedHashMap<String, MovieCard>()
+    for (card in cards) {
+        val name = movieTitleKey(card.title)
+        val key = if (name.isEmpty()) card.pageUrl else name + "|" + (card.year?.take(4) ?: "")
+        val kept = byKey[key]
+        byKey[key] = kept?.copy(
+            poster = kept.poster ?: card.poster,
+            year = kept.year ?: card.year,
+            rating = kept.rating ?: card.rating,
+            subtitle = kept.subtitle ?: card.subtitle,
+            qualityBadge = kept.qualityBadge ?: card.qualityBadge,
+        ) ?: card
+    }
+    return byKey.values.toList()
+}
+
 /** A short, plain explanation of why a film source or stream could not be reached, instead of the raw error. */
 internal fun friendlyMovieError(e: Throwable?, english: Boolean): String {
     fun tr(en: String, tr: String) = if (english) en else tr
@@ -500,7 +535,7 @@ internal class MovieTabMemory {
     val cards = mutableStateOf<List<MovieCard>>(emptyList())
     val genres = mutableStateOf<List<Pair<String, String>>>(emptyList())
     val nextPageUrl = mutableStateOf<String?>(null)
-    val searchAll = mutableStateOf(false)
+    val searchAll = mutableStateOf(true)
     val sort = mutableStateOf(MovieSort.SITE)
     val minRating = mutableStateOf<Float?>(null)
     val minYear = mutableStateOf<Int?>(null)

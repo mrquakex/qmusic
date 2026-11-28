@@ -135,6 +135,18 @@ internal fun extractYouTubeIdFromUrl(url: String): String? {
 }
 
 /** Adaptive column count for the Film poster grid across phone and tablets. */
+/**
+ * The sources the film tab uses: the admins' list, plus every built-in source whose site that list does not mention
+ * (so a list made for one site does not hide the others). A site the admins listed and switched off stays off.
+ */
+internal fun effectiveMovieSources(admin: List<MovieSource>): List<MovieSource> {
+    fun site(s: MovieSource) = MovieHtmlParser.originOf(s.normalizedBaseUrl).removePrefix("https://").removePrefix("http://")
+        .removePrefix("www.").lowercase()
+    val listed = admin.mapTo(HashSet()) { site(it) }
+    val builtIn = com.qmusic.ui.chat.DEFAULT_MOVIE_SOURCES.filter { site(it) !in listed }
+    return (admin.filter { it.enabled } + builtIn).distinctBy { site(it) }.sortedBy { it.order }
+}
+
 internal fun movieGridColumnCount(widthDp: Float): Int = when {
     widthDp >= 1100f -> 5
     widthDp >= 840f -> 4
@@ -163,10 +175,7 @@ internal fun MoviesTab(
     val x = s.extras()
     val english = s == VideoStrings.English
     val scope = rememberCoroutineScope()
-    val activeSources = remember(sources) {
-        val enabled = sources.filter { it.enabled }
-        if (enabled.isEmpty()) com.qmusic.ui.chat.DEFAULT_MOVIE_SOURCES else enabled
-    }
+    val activeSources = remember(sources) { effectiveMovieSources(sources) }
     // A film its own site has no video for is looked for on these.
     LaunchedEffect(activeSources) { controller.movies.sources = activeSources }
     // What the tab shows lives in the controller: the tab is taken down while a film plays, and coming back finds the
@@ -252,7 +261,7 @@ internal fun MoviesTab(
             val lists = results.map { it.getOrNull()?.items.orEmpty() }
             val merged = buildList {
                 for (i in 0 until (lists.maxOfOrNull { it.size } ?: 0)) lists.forEach { l -> l.getOrNull(i)?.let(::add) }
-            }.distinctBy { it.pageUrl }
+            }.distinctBy { it.pageUrl }.let(::mergeSameFilms)
             cards = merged
             mem.loadedKey = loadKey
             nextPageUrl = null
@@ -1297,7 +1306,7 @@ internal fun MoviesTab(
             watchLabel = x.moviePlaySolo,
             togetherLabel = x.watchTogether,
             shareLabel = ChatMusic.words().sendToChat,
-            resolve = { library.resolve(card.pageUrl, card.headers) },
+            resolve = { library.resolve(card.pageUrl, card.headers, hint = card) },
             onResolved = { controller.warmUpFilm(card.pageUrl, it) },
             inList = myList.any { it.pageUrl == card.pageUrl },
             watchedFraction = progressOf[card.pageUrl] ?: 0f,

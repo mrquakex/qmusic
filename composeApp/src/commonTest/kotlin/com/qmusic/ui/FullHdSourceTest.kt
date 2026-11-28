@@ -1,0 +1,88 @@
+package com.qmusic.ui
+
+import com.qmusic.ui.videos.MovieHtmlParser
+import com.qmusic.ui.videos.mergeSameFilms
+import com.qmusic.ui.videos.MovieCard
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/** FullHDFilmizlesene: its film cards, its players (ROT13 + Base64) and its atom player's settings (`window._p8`). */
+class FullHdSourceTest {
+
+    private val listPage = """
+        <ul class="list">
+        <li class="film">
+            <a class="tt" href="https://www.fullhdfilmizlesene.now/film/batman-arkham-a-saldiri/">Batman Arkham'a Saldırı - Batman Assault on Arkham izle</a>
+            <h2 class="film-tt"><span class="film-title">Batman Arkham'a Saldırı</span> <span class="kt">Batman Assault on Arkham</span></h2>
+            <span class="trz trz-dual" title="Dublaj &amp; Altyazı">Dublaj - Altyazı</span>        <span class="uhd">4K</span>    <span class="imdb">7.4</span>
+            <span class="film-yil">2014</span>    <span class="ktt">Aksiyon, Animasyon, Bilim Kurgu</span>    <picture>
+                <source srcset="https://img.fullhdfilmizlesene.now/poster/film/a.webp 1x" type="image/webp">
+                <img src="data:image/svg+xml,%3Csvg%3E" data-src="https://img.fullhdfilmizlesene.now/poster/film/a.jpg" data-srcset="https://img.fullhdfilmizlesene.now/poster/film/a.jpg 1x" alt="x" class="lazy afis">
+            </picture>
+        </li>
+        <li class="film">
+            <a class="tt" href="https://www.fullhdfilmizlesene.now/film/kara-sovalye/">Kara Şövalye izle</a>
+            <h2 class="film-tt"><span class="film-title">Kara Şövalye</span></h2>
+            <span class="trz" title="Altyazı">Altyazı</span> <span class="imdb">9,0</span> <span class="film-yil">2008</span>
+            <img data-src="https://img.fullhdfilmizlesene.now/poster/film/b.jpg">
+        </li>
+        </ul>
+        <a href="https://www.fullhdfilmizlesene.now/filmizle/aksiyon-filmleri">Aksiyon Filmleri</a>
+        <a href="https://www.fullhdfilmizlesene.now/filmizle/korku-filmleri">Korku Filmleri</a>
+        <a class="ileri" href="https://www.fullhdfilmizlesene.now/yeni-filmler/2" aria-label="Sonraki sayfa">›</a>
+    """.trimIndent()
+
+    @Test
+    fun readsTheFilmCards() {
+        val page = MovieHtmlParser.extractCatalogPage(listPage, "https://www.fullhdfilmizlesene.now/", "FullHD")
+        assertEquals(2, page.items.size)
+        val first = page.items[0]
+        assertEquals("Batman Arkham'a Saldırı", first.title)
+        assertEquals("https://www.fullhdfilmizlesene.now/film/batman-arkham-a-saldiri/", first.pageUrl)
+        assertEquals("https://img.fullhdfilmizlesene.now/poster/film/a.jpg", first.poster)
+        assertEquals("2014", first.year)
+        assertEquals("7.4", first.rating)
+        assertEquals("DUBLAJ", first.qualityBadge)
+        assertEquals("Aksiyon, Animasyon, Bilim Kurgu", first.subtitle)
+        assertEquals("9.0", page.items[1].rating)
+        assertEquals("ALTYAZI", page.items[1].qualityBadge)
+        assertEquals("https://www.fullhdfilmizlesene.now/yeni-filmler/2", page.nextPageUrl)
+        assertEquals(listOf("Aksiyon", "Korku"), page.genres.map { it.first })
+    }
+
+    @Test
+    fun decodesThePlayersOfAFilmPage() {
+        val html = """<script>var scx = {"atom":{"tt":"QXRvbQ==","sx":{"p":[],"t":["nUE0pUZ6Yl9lLKOcMUMcMP5ipzpiqatiqwS4AGLlMJD2ZQL="]},"order":1}};
+</script>"""
+        assertTrue(MovieHtmlParser.isFullHdPage("https://example.test/film/x/", html))
+        assertEquals(listOf("Atom" to "https://rapidvid.org/vx/v1x562ed606"), MovieHtmlParser.extractFullHdPlayers(html))
+    }
+
+    @Test
+    fun decodesTheAtomPlayerSettings() {
+        val page = "<script>window._p8='==gPysVW70ERLtHV1hWautUZ1lkRL9WZ4o3cMt0dGdVbLljSFVWbMplW11EROxmUKd2M3YlT4BlbbtmOFd2eYpUZ3B1bbRzT180dx1HZ5VVSmJ3SrJlaXp0Yy1lbLZnS7Zmd7olYyUUWb12SrJlaTB3YydnbLpTduJlaTZjWrpnaL12SZx1dyo1Y4RFNl92Uw9UePZTT4J3elp3UKdGcMxGUrNDSmxGerx0aMplW45WVklnU1YWbUFXT6BFNOlHc8ZGeUtUZx1kaRxWM0wla5xmSs1EWbxGcsxUcMZUTrp2RlxGcsxUdMxnZ';</script>"
+        val json = assertNotNull(MovieHtmlParser.decodeAtomPlayerConfig(page))
+        val (file, captions) = MovieHtmlParser.parseAtomPlayerConfig(json, "https://rapidvid.org/vx/abc")
+        assertEquals("https://s1.test/m9/abc", file)
+        assertEquals(1, captions.size)
+        assertEquals("https://subs.test/abc/1.vtt", captions[0].url)
+        assertEquals("tr", captions[0].language)
+        assertEquals("Türkçe Altyazı", captions[0].label)
+    }
+
+    @Test
+    fun theSameFilmFromTwoSourcesShowsOnce() {
+        val merged = mergeSameFilms(
+            listOf(
+                MovieCard(title = "Kara Şövalye", pageUrl = "https://a.test/film/kara-sovalye/", year = "2008"),
+                MovieCard(title = "Kara Sovalye izle", pageUrl = "https://b.test/kara-sovalye-izle/", year = "2008", poster = "https://b.test/p.jpg"),
+                MovieCard(title = "Kara Şövalye", pageUrl = "https://c.test/kara-sovalye-1966/", year = "1966"),
+            ),
+        )
+        assertEquals(2, merged.size)
+        assertEquals("https://a.test/film/kara-sovalye/", merged[0].pageUrl)
+        assertEquals("https://b.test/p.jpg", merged[0].poster)
+    }
+}

@@ -240,6 +240,9 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
         resolveDizidadStreamOrNull(finalUrl, html, headers, desktopScraperFetch, desktopScraperPoster)?.let { dd ->
             return@runCatching dd
         }
+        resolveFullHdStreamOrNull(finalUrl, html, headers, desktopScraperFetch)?.let { fh ->
+            return@runCatching fh
+        }
         resolveHdFilmCehennemiStreamOrNull(finalUrl, html, headers, desktopScraperFetch)?.let { hdf ->
             return@runCatching hdf
         }

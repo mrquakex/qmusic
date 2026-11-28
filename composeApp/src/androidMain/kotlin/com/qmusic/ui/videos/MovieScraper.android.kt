@@ -309,6 +309,12 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
             return@runCatching dd
         }
 
+        resolveFullHdStreamOrNull(finalUrl, html, headers, scraperFetch)?.let { fh ->
+            if (streamCache.size > 100) streamCache.clear()
+            streamCache[trimmed] = TimedEntry(now, fh)
+            return@runCatching fh
+        }
+
         resolveHdFilmCehennemiStreamOrNull(finalUrl, html, headers, scraperFetch)?.let { hdf ->
             if (streamCache.size > 100) streamCache.clear()
             streamCache[trimmed] = TimedEntry(now, hdf)
