@@ -166,7 +166,7 @@ internal class MovieShelf(val key: String, val en: String, val tr: String, val h
 internal val MOVIE_SHELVES = listOf(
     MovieShelf(
         "tv-series", "TURKISH SERIES ON TV", "KANALLARDA YERLİ DİZİLER",
-        listOf("showtv.com.tr", "startv.com.tr", "kanald.com.tr", "atv.com.tr", "nowtv.com.tr", "trt1.com.tr"),
+        listOf("showtv.com.tr", "startv.com.tr", "kanald.com.tr", "atv.com.tr", "nowtv.com.tr", "trt1.com.tr", "puhutv.com"),
     ),
     MovieShelf("foreign-series", "FOREIGN SERIES", "YABANCI DİZİLER", listOf("diziyou.net")),
     MovieShelf("films", "MORE FILMS", "DAHA FAZLA FİLM", listOf("filmmodu.cc", "hdfilmcehennemi.vip", "fullhdfilmizlesene.now")),

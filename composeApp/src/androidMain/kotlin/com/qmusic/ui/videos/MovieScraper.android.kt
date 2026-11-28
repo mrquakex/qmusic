@@ -259,6 +259,15 @@ actual suspend fun fetchMovieCatalog(
             return@runCatching starPage
         }
 
+        val puhuPage = fetchPuhuCatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
+        if (puhuPage != null) {
+            if (puhuPage.items.isNotEmpty()) {
+                if (catalogCache.size > 60) catalogCache.clear()
+                catalogCache[target] = TimedEntry(now, puhuPage)
+            }
+            return@runCatching puhuPage
+        }
+
         val showTvPage = fetchShowTvCatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
         if (showTvPage != null) {
             if (showTvPage.items.isNotEmpty()) {
@@ -373,6 +382,13 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
             streamCache[trimmed] = TimedEntry(now, sr)
             sr.activeEpisodeUrl?.let { epUrl -> streamCache[epUrl] = TimedEntry(now, sr) }
             return@runCatching sr
+        }
+
+        resolvePuhuStreamOrNull(finalUrl, html, headers, scraperFetch)?.let { ph ->
+            if (streamCache.size > 100) streamCache.clear()
+            streamCache[trimmed] = TimedEntry(now, ph)
+            ph.activeEpisodeUrl?.let { epUrl -> streamCache[epUrl] = TimedEntry(now, ph) }
+            return@runCatching ph
         }
 
         resolveShowTvStreamOrNull(finalUrl, html, headers, scraperFetch)?.let { st ->

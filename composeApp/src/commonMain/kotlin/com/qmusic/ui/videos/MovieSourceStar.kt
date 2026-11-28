@@ -71,8 +71,14 @@ internal object StarSource {
         val root = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(json) }.getOrNull() as? kotlinx.serialization.json.JsonObject ?: return null
         val data = root["data"] as? kotlinx.serialization.json.JsonObject ?: return null
         val flavors = data["flavors"] as? kotlinx.serialization.json.JsonObject
+        // puhutv: `flavors` is `{"0": {"file_url_1": "https://.../playlist.m3u8?st=..."}}`.
+        val numbered = flavors?.values?.firstNotNullOfOrNull { f ->
+            ((f as? kotlinx.serialization.json.JsonObject)?.get("file_url_1") as? kotlinx.serialization.json.JsonPrimitive)
+                ?.takeIf { it.isString }?.content?.takeIf { it.startsWith("http", ignoreCase = true) }
+        }
         val hls = (flavors?.get("hls") as? kotlinx.serialization.json.JsonPrimitive)?.content
             ?: (data["hls_link"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: numbered
         return hls?.takeIf { it.startsWith("http", ignoreCase = true) }
     }
 }
@@ -98,8 +104,8 @@ internal suspend fun fetchStarCatalogOrNull(
 }
 
 /** The Doğuş video service the channel's own player asks for an episode's stream (its public player key). */
-private const val DYG_VIDEO_INFO = "https://dygvideo.dygdigital.com/api/video_info"
-private const val DYG_PLAYER_KEY = "NtvApiSecret2014*"
+internal const val DYG_VIDEO_INFO = "https://dygvideo.dygdigital.com/api/video_info"
+internal const val DYG_PLAYER_KEY = "NtvApiSecret2014*"
 
 /**
  * Resolves a Star series page (`/dizi/yali-capkini`, which opens on its newest episode) or episode page

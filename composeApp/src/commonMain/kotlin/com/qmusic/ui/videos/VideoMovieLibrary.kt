@@ -529,7 +529,7 @@ private val MERGE_YEAR = Regex("""(?:19|20)\d{2}""")
 
 /** Series sites and TV channels: their cards are series, whatever the name says. */
 private val SERIES_SITES = listOf(
-    "showtv.com.tr", "startv.com.tr", "kanald.com.tr", "atv.com.tr", "nowtv.com.tr", "trt1.com.tr", "tv8.com.tr",
+    "showtv.com.tr", "startv.com.tr", "kanald.com.tr", "atv.com.tr", "nowtv.com.tr", "trt1.com.tr", "tv8.com.tr", "puhutv.com",
     "dizidad.com", "diziyou", "dizimom", "dizimag", "dizibox", "dizilla",
 )
 

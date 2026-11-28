@@ -218,6 +218,15 @@ val DEFAULT_MOVIE_SOURCES = listOf(
         enabled = true,
         order = 3,
     ),
+    MovieSource(
+        id = "puhutv",
+        name = "puhutv",
+        baseUrl = "https://puhutv.com",
+        catalogPath = "/dizi",
+        searchPath = "/dizi",
+        enabled = true,
+        order = 2,
+    ),
 )
 
 /** Diagnostic trail of a finished call uploaded by a phone to callDebug/{uid}/{call}. */
