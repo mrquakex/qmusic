@@ -116,6 +116,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 
 /** Extracts an 11-char YouTube video ID from common youtube.com / youtu.be URLs, or null if not YouTube. */
@@ -278,25 +279,44 @@ internal fun MoviesTab(
             return@LaunchedEffect
         }
         if (searchAll && query.isNotBlank() && activeSources.size > 1) {
-            // Every source is asked at the same time; their results are dealt in turn, so each source shows near the top.
+            // Every source is asked at the same time and shows the moment it answers: the fast ones are not kept
+            // waiting for the slow ones, and a source that takes too long is left out of this search.
             loading = true
             refreshing = false
             loadError = null
             loadMoreError = false
-            val results = coroutineScope { activeSources.map { source -> async { library.catalog(source, query, null) } }.awaitAll() }
-            val lists = results.map { it.getOrNull()?.items.orEmpty() }
-            // Dealt in turn, the same film once, then the titles that match the words best first (the deal order
-            // stays among equals, so every source still shows near the top).
-            val merged = buildList {
-                for (i in 0 until (lists.maxOfOrNull { it.size } ?: 0)) lists.forEach { l -> l.getOrNull(i)?.let(::add) }
-            }.distinctBy { it.pageUrl }.let(::mergeSameFilms).sortedBy { matchRank(it.title, query) ?: Int.MAX_VALUE }
-            cards = merged
-            mem.loadedKey = loadKey
+            cards = emptyList()
             nextPageUrl = null
-            loading = false
-            if (merged.isEmpty() && results.all { it.isFailure }) {
-                loadError = friendlyMovieError(results.firstNotNullOfOrNull { it.exceptionOrNull() }, english)
+            val lists = arrayOfNulls<List<MovieCard>>(activeSources.size)
+            var failed = 0
+            var firstError: Throwable? = null
+            fun publish() {
+                val shown = lists.map { it.orEmpty() }
+                // Dealt in turn, the same film once, then the titles that match the words best first (the deal order
+                // stays among equals, so every source still shows near the top).
+                val merged = buildList {
+                    for (i in 0 until (shown.maxOfOrNull { it.size } ?: 0)) shown.forEach { l -> l.getOrNull(i)?.let(::add) }
+                }.distinctBy { it.pageUrl }.let(::mergeSameFilms).sortedBy { matchRank(it.title, query) ?: Int.MAX_VALUE }
+                cards = merged
+                mem.loadedKey = loadKey
+                if (merged.isNotEmpty()) loading = false
             }
+            coroutineScope {
+                activeSources.forEachIndexed { i, source ->
+                    launch {
+                        val result = withTimeoutOrNull(SEARCH_SOURCE_TIMEOUT_MS) { library.catalog(source, query, null) }
+                        val items = result?.getOrNull()?.items
+                        if (items == null) {
+                            failed++
+                            if (firstError == null) firstError = result?.exceptionOrNull()
+                        }
+                        lists[i] = items.orEmpty()
+                        publish()
+                    }
+                }
+            }
+            loading = false
+            if (cards.isEmpty() && failed == activeSources.size) loadError = friendlyMovieError(firstError, english)
             return@LaunchedEffect
         }
         val pageUrl = if (query.isBlank()) selectedGenreUrl else null
@@ -458,6 +478,16 @@ internal fun MoviesTab(
     // The Film section's pages share one catalog state: leaving the search page keeps its words for later and shows
     // the home again; leaving the home keeps its genre. Each move happens once (coming back from a film is not one).
     val page = if (cinema) mem.page.value else FilmPage.HOME
+    // Typing searches by itself once it pauses (no button to press); only a search that was sent (Enter, the voice
+    // button) goes into the recent searches, so half-typed words do not.
+    LaunchedEffect(searchQuery, page) {
+        val q = searchQuery.trim()
+        if (cinema && page != FilmPage.SEARCH) return@LaunchedEffect
+        if (q.length < 2 || q == submittedQuery) return@LaunchedEffect
+        delay(SEARCH_TYPING_PAUSE_MS)
+        selectedGenreUrl = null
+        submittedQuery = q
+    }
     val searchFocus = remember { FocusRequester() }
     var focusTick by remember { mutableStateOf(0) }
     LaunchedEffect(cinema, page) {
@@ -880,8 +910,7 @@ internal fun MoviesTab(
 
                         val status: Pair<String, Pair<String, () -> Unit>?>? = when {
                             loading || loadError != null -> null
-                            localQuery != null -> tr("${gridCards.size} match on this page", "Bu sayfada ${gridCards.size} eşleşme") to
-                                (tr("Search all", "Hepsinde ara") to { submitSearch() })
+                            localQuery != null -> tr("Searching…", "Aranıyor…") to null
                             submittedQuery.isNotBlank() -> tr(
                                 "${countLabel(cards.size, nextPageUrl != null)} results for “$submittedQuery”",
                                 "“$submittedQuery” için ${countLabel(cards.size, nextPageUrl != null)} sonuç",
@@ -999,9 +1028,14 @@ internal fun MoviesTab(
                         )
                     }
 
+                    // Still typing: the search starts by itself in a moment, so nothing is "not found" yet.
+                    localQuery != null && gridCards.isEmpty() -> item(key = "movies-typing") {
+                        CinemaSkeleton(cols = cols, tablet = tablet, withHero = false)
+                    }
+
                     gridCards.isEmpty() -> item(key = "movies-empty") {
-                        val searching = localQuery != null || submittedQuery.isNotBlank()
-                        val q = localQuery ?: submittedQuery
+                        val searching = submittedQuery.isNotBlank()
+                        val q = submittedQuery
                         CinemaEmptyState(
                             icon = if (searching) QMusicIcons.Search else VideoIcons.Film,
                             title = when {
@@ -1010,10 +1044,6 @@ internal fun MoviesTab(
                                 else -> x.movieNoResults
                             },
                             body = when {
-                                localQuery != null -> tr(
-                                    "Not among the titles shown. Search every source for it.",
-                                    "Gösterilenler arasında yok. Bütün kaynaklarda ara.",
-                                )
                                 searching -> tr(
                                     "Every source was searched. Check the spelling or try a shorter title.",
                                     "Bütün kaynaklarda arandı. Yazımı kontrol et ya da daha kısa bir ad dene.",
@@ -1021,15 +1051,13 @@ internal fun MoviesTab(
                                 else -> tr("Try another genre.", "Başka bir tür dene.")
                             },
                             primaryLabel = when {
-                                localQuery != null -> tr("Search all", "Hepsinde ara")
                                 searching -> tr("Clear search", "Aramayı temizle")
                                 selectedGenreLabel != null -> s.filterAll
                                 else -> s.retry
                             },
-                            primaryIcon = if (localQuery != null) QMusicIcons.Search else null,
+                            primaryIcon = null,
                             onPrimary = {
                                 when {
-                                    localQuery != null -> { submitSearch() }
                                     searching -> { clearSearch() }
                                     selectedGenreLabel != null -> { selectedGenreUrl = null }
                                     else -> { reloadTick++ }
@@ -2547,6 +2575,10 @@ internal const val FILM_LABEL = "Film"
 private const val SIMILAR_COUNT = 12
 private const val PRE_RESOLVE_COUNT = 2
 private const val PRE_RESOLVE_DELAY_MS = 1_500L
+/** A source that has not answered a search by then is left out of it (the others are already shown). */
+private const val SEARCH_SOURCE_TIMEOUT_MS = 8_000L
+/** How long typing has to pause before the words are searched. */
+private const val SEARCH_TYPING_PAUSE_MS = 600L
 private const val SUGGESTION_COUNT = 6
 private const val HERO_COUNT = 8
 private const val HERO_ROTATE_MS = 7_000L
