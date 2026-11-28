@@ -486,17 +486,18 @@ internal fun movieTitleKey(title: String): String =
 
 /**
  * The same film found on several sources, once: the first card stays (the sources come in their order), and it is
- * filled in with what the others knew (poster, year, rating).
+ * filled in with what the others knew (poster, year, rating). Only cards with the same name and the same known year
+ * are one film: a name alone joins different works (NOW's series "Yeraltı" and the 1995 film "Yeraltı").
  */
 internal fun mergeSameFilms(cards: List<MovieCard>): List<MovieCard> {
     val byKey = LinkedHashMap<String, MovieCard>()
     for (card in cards) {
         val name = movieTitleKey(card.title)
-        val key = if (name.isEmpty()) card.pageUrl else name + "|" + (card.year?.take(4) ?: "")
+        val year = card.year?.let { Regex("""(?:19|20)\d{2}""").find(it)?.value }
+        val key = if (name.isEmpty() || year == null) card.pageUrl else "$name|$year"
         val kept = byKey[key]
         byKey[key] = kept?.copy(
             poster = kept.poster ?: card.poster,
-            year = kept.year ?: card.year,
             rating = kept.rating ?: card.rating,
             subtitle = kept.subtitle ?: card.subtitle,
             qualityBadge = kept.qualityBadge ?: card.qualityBadge,

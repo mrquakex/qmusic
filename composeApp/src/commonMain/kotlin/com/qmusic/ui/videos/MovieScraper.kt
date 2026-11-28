@@ -235,6 +235,12 @@ internal object MovieHtmlParser {
             .replace(Regex("""(?i)\s*\|\s*(?:Diziyou|DiziDAD|HD\s*film\s*cehennemi|Filmmodu).*$"""), "")
             .replace(Regex("""(?i),\s*[^,]{2,60}\(\d{4}\)$"""), "")
             .replace(Regex("""(?i)\s+(?:full\s*hd\s*)?[İi]zle(?:\s+(?:hd\d*|full))?$"""), "")
+            // "Yeraltı (1995) Filmi Türkçe Dublaj 1080p Full HD izle": the year, "Filmi" and what follows are the
+            // site's words, not the name.
+            .replace(Regex("""(?i)\s*\((?:19|20)\d{2}\)\s*(?:film[i]?|dizi(?:si)?)\b.*$"""), "")
+            .replace(Regex("""(?i)\s+(?:film[i]?|dizi(?:si)?)\s+(?:t[üu]rk[çc]e|full|hd|\d{3,4}p|[İi]zle)\b.*$"""), "")
+            .replace(Regex("""(?i)\s+t[üu]rk[çc]e\s+(?:dublaj|altyaz[ıi]l[ıi]).*$"""), "")
+            .replace(Regex("""(?i)\s+(?:\d{3,4}p|full\s*hd)\b.*$"""), "")
             .trim()
         return cleaned.ifBlank { t }
     }

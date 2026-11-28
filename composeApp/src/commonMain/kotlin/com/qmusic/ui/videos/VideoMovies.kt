@@ -1474,7 +1474,7 @@ private fun MovieDetailSheet(
     val positions by VideoResume.positions.collectAsState()
     val r = resolved
     val resumeMs = (r?.activeEpisodeUrl?.let { positions[externalVideoId(it)] } ?: positions[externalVideoId(card.pageUrl)]) ?: 0L
-    val title = r?.title?.takeIf { it.isNotBlank() } ?: card.title
+    val title = MovieHtmlParser.cleanMovieTitle(r?.title?.takeIf { it.isNotBlank() } ?: card.title) ?: card.title
     val poster = card.poster ?: r?.poster
     val rating = card.rating ?: r?.rating
     val year = card.year ?: r?.year
