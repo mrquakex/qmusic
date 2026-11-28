@@ -220,6 +220,18 @@ actual suspend fun fetchMovieCatalog(
         val target = pageUrlOverride?.takeIf { it.isNotBlank() } ?: MovieHtmlParser.buildSourceUrl(source, query)
         catalogCache[target]?.takeIf { now - it.at < CATALOG_TTL_MS }?.let { return@runCatching it.value }
 
+        // The TV channels' own sites (each in its MovieSource*.kt): the first that knows this source answers.
+        val channelPage = fetchKanalDCatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
+            ?: fetchNowCatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
+            ?: fetchTv8CatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
+        if (channelPage != null) {
+            if (channelPage.items.isNotEmpty()) {
+                if (catalogCache.size > 60) catalogCache.clear()
+                catalogCache[target] = TimedEntry(now, channelPage)
+            }
+            return@runCatching channelPage
+        }
+
         val trtPage = fetchTrt1CatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
         if (trtPage != null) {
             if (trtPage.items.isNotEmpty()) {
@@ -330,6 +342,17 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
 
         val html = fetched.body
         val finalUrl = fetched.finalUrl
+
+        (
+            resolveKanalDStreamOrNull(finalUrl, html, headers, scraperFetch)
+                ?: resolveNowStreamOrNull(finalUrl, html, headers, scraperFetch, scraperPoster)
+                ?: resolveTv8StreamOrNull(finalUrl, html, headers, scraperFetch)
+            )?.let { ch ->
+            if (streamCache.size > 100) streamCache.clear()
+            streamCache[trimmed] = TimedEntry(now, ch)
+            ch.activeEpisodeUrl?.let { epUrl -> streamCache[epUrl] = TimedEntry(now, ch) }
+            return@runCatching ch
+        }
 
         resolveTrt1StreamOrNull(finalUrl, html, headers, scraperFetch)?.let { tr ->
             if (streamCache.size > 100) streamCache.clear()
