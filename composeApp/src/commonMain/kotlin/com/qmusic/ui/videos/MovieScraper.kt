@@ -105,6 +105,11 @@ data class ResolvedMovieStream(
      * first episodes): [streams] is then empty and the film library looks this id up with the app's YouTube engine.
      */
     val youtubeId: String? = null,
+    /**
+     * The site has no real video here, only a short stand-in clip ("this episode cannot be played right now"): [streams]
+     * is then empty, and the film library looks for the same film or episode on the other sources.
+     */
+    val unavailable: Boolean = false,
 )
 
 /**
@@ -178,6 +183,7 @@ internal object MovieHtmlParser {
     private val CSRF_TOKEN = Regex("""(?i)<meta\b[^>]*\bname\s*=\s*["']csrf-token["'][^>]*\bcontent\s*=\s*["']([^"']+)["']""")
     private val BEPLAYER_REGEX = Regex("""(?is)bePlayer\s*\(\s*['"]([A-Za-z0-9+/=]+)['"]\s*,\s*['"](\{.+?\})['"]""")
     private val YOUTUBE_EMBED_REGEX = Regex("""(?i)(?:youtube(?:-nocookie)?\.com/embed/|youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])""")
+    private val HLS_EXTINF = Regex("""#EXTINF\s*:\s*([0-9]+(?:\.[0-9]+)?)""")
     private val IFRAME_SRC_REGEX = Regex("""(?is)<iframe\b[^>]*\bsrc\s*=\s*["']([^"']+)["']""")
     private val PEACEMAKER_IFRAME_REGEX = Regex("""(?i)(https?://[^"'<>\s]+?)/tv/video/([a-zA-Z0-9]+)""")
     private val DIZIDAD_EPISODE_LINK = Regex("""(?i)href\s*=\s*["'](https?://(?:www\.)?(?:dizidad|dizimom)[^"']+(?:sezon|bolum)[^"']*)["']""")
@@ -256,6 +262,24 @@ internal object MovieHtmlParser {
     fun extractTvVideoTarget(html: String, pageUrl: String): Pair<String, String>? {
         val m = PEACEMAKER_IFRAME_REGEX.find(html) ?: PEACEMAKER_IFRAME_REGEX.find(pageUrl) ?: return null
         return m.groupValues[1].trimEnd('/') to m.groupValues[2]
+    }
+
+    /** Anything this short is a site's stand-in clip, not a film or an episode. */
+    const val STAND_IN_MAX_MS = 120_000L
+
+    fun isStandInLength(ms: Long?): Boolean = ms != null && ms in 1..STAND_IN_MAX_MS
+
+    /**
+     * How long an HLS media playlist plays (the sum of its `#EXTINF` lengths), or null when it is not a finished
+     * media playlist (a master playlist, a live one, or not a playlist at all).
+     */
+    fun hlsMediaDurationMs(text: String): Long? {
+        if (!text.contains("#EXTINF")) return null
+        val finished = text.contains("#EXT-X-ENDLIST") || text.contains("#EXT-X-PLAYLIST-TYPE:VOD", ignoreCase = true)
+        if (!finished) return null
+        var seconds = 0.0
+        HLS_EXTINF.findAll(text).forEach { seconds += it.groupValues[1].toDoubleOrNull() ?: 0.0 }
+        return (seconds * 1000).toLong()
     }
 
     /** The YouTube video a page's player iframe shows (`youtube.com/embed/{id}`), or null when it has none. */
@@ -1702,6 +1726,8 @@ internal data class GenericStreamResult(
     val captions: List<VideoCaption> = emptyList(),
     val audioTracks: List<VideoAudioTrack> = emptyList(),
     val defaultAudioTrackId: String? = null,
+    /** Every HLS stream found was a site's short stand-in clip and nothing else was left to play. */
+    val placeholderOnly: Boolean = false,
 )
 
 private class EmbedHop(
@@ -1809,20 +1835,41 @@ internal suspend fun resolveGenericStreams(
  * Opens the first HLS candidate in [streams] and, if it is a master playlist, replaces it with its
  * `#EXT-X-STREAM-INF` quality variants and `#EXT-X-MEDIA` audio tracks. Media playlists and failures
  * leave [streams] unchanged.
+ *
+ * A candidate that plays for two minutes or less is a site's stand-in clip ("this episode cannot be played right
+ * now"), not the film: it is dropped and the next candidate (another player of the same page) is tried. When nothing
+ * but stand-ins was found, the result is empty with [GenericStreamResult.placeholderOnly] set.
  */
 internal suspend fun expandGenericHls(streams: List<VideoQuality>, fetch: ScraperFetcher): GenericStreamResult {
-    val master = streams.firstOrNull { MovieHtmlParser.isHlsCandidateUrl(it.videoUrl) }
-        ?: return GenericStreamResult(streams = streams)
-    val fetched = probeOrNull { fetch(master.videoUrl, master.headers, master.headers["Referer"]) }
-        ?: return GenericStreamResult(streams = streams)
-    val parsed = MovieHtmlParser.parseHlsMasterPlaylist(fetched.body, fetched.finalUrl, master.headers)
-    if (parsed.variants.isEmpty()) return GenericStreamResult(streams = streams)
-    val rest = streams.filterNot { it.videoUrl == master.videoUrl }
-    return GenericStreamResult(
-        streams = (parsed.variants + rest).distinctBy { it.videoUrl to it.audioUrl },
-        audioTracks = parsed.audioTracks,
-        defaultAudioTrackId = parsed.defaultAudioTrackId,
-    )
+    val candidates = streams.filter { MovieHtmlParser.isHlsCandidateUrl(it.videoUrl) }
+    if (candidates.isEmpty()) return GenericStreamResult(streams = streams)
+    val standIns = HashSet<String>()
+    for (master in candidates.take(4)) {
+        val kept = streams.filterNot { it.videoUrl in standIns }
+        val fetched = probeOrNull { fetch(master.videoUrl, master.headers, master.headers["Referer"]) }
+            ?: return GenericStreamResult(streams = kept)
+        val parsed = MovieHtmlParser.parseHlsMasterPlaylist(fetched.body, fetched.finalUrl, master.headers)
+        // Its length, from the playlist itself or (for a master) from its lightest variant: one small extra request.
+        val mediaText = if (parsed.variants.isEmpty()) {
+            fetched.body
+        } else {
+            val probe = parsed.variants.minByOrNull { if (it.height > 0) it.height else Int.MAX_VALUE } ?: parsed.variants.first()
+            probeOrNull { fetch(probe.videoUrl, probe.headers, probe.headers["Referer"]) }?.body
+        }
+        if (MovieHtmlParser.isStandInLength(mediaText?.let(MovieHtmlParser::hlsMediaDurationMs))) {
+            standIns += master.videoUrl
+            continue
+        }
+        if (parsed.variants.isEmpty()) return GenericStreamResult(streams = kept)
+        val rest = kept.filterNot { it.videoUrl == master.videoUrl }
+        return GenericStreamResult(
+            streams = (parsed.variants + rest).distinctBy { it.videoUrl to it.audioUrl },
+            audioTracks = parsed.audioTracks,
+            defaultAudioTrackId = parsed.defaultAudioTrackId,
+        )
+    }
+    val kept = streams.filterNot { it.videoUrl in standIns }
+    return GenericStreamResult(streams = kept, placeholderOnly = standIns.isNotEmpty() && kept.isEmpty())
 }
 
 /**
@@ -2029,7 +2076,7 @@ internal suspend fun resolveHdFilmCehennemiStreamOrNull(
     }
 
     val generic = resolveHdFilmCehennemiStreams(pageUrl, html, headers, fetch, expandHls = true)
-    if (generic.streams.isEmpty()) return null
+    if (generic.streams.isEmpty() && !generic.placeholderOnly) return null
     val activeEp = when {
         isEpisodeUrl -> pageUrl
         firstEpUrl != null -> firstEpUrl
@@ -2051,6 +2098,7 @@ internal suspend fun resolveHdFilmCehennemiStreamOrNull(
         seriesUrl = resolvedSeriesUrl,
         episodes = episodes,
         activeEpisodeUrl = activeEp,
+        unavailable = generic.streams.isEmpty() && generic.placeholderOnly,
     )
 }
 
@@ -2139,6 +2187,7 @@ internal suspend fun resolveDiziyouStreamOrNull(
             captions = directNp.captions,
             audioTracks = expanded.audioTracks,
             defaultAudioTrackId = expanded.defaultAudioTrackId,
+            unavailable = expanded.streams.isEmpty() && expanded.placeholderOnly,
         )
     }
 
@@ -2217,7 +2266,7 @@ internal suspend fun resolveDiziyouStreamOrNull(
         }
         streamDeferred.await() to parentDeferred.await()
     }
-    if (generic.streams.isEmpty()) return null
+    if (generic.streams.isEmpty() && !generic.placeholderOnly) return null
     val hasSeriesContext = parentMeta != null && (parentMeta.seasons.isNotEmpty() || parentMeta.episodes.isNotEmpty())
     return ResolvedMovieStream(
         title = parentMeta?.title ?: pageTitle,
@@ -2235,6 +2284,7 @@ internal suspend fun resolveDiziyouStreamOrNull(
         seriesUrl = parentMeta?.seriesUrl,
         episodes = parentMeta?.episodes.orEmpty(),
         activeEpisodeUrl = if (hasSeriesContext) pageUrl else null,
+        unavailable = generic.streams.isEmpty() && generic.placeholderOnly,
     )
 }
 
@@ -2342,7 +2392,7 @@ internal suspend fun resolveDizidadStreamOrNull(
     }
     // An episode the site shows as the channel's own YouTube upload: it plays through the YouTube engine instead.
     val youtubeId = if (expanded.streams.isEmpty()) MovieHtmlParser.extractYouTubeEmbedId(epHtml) else null
-    if (expanded.streams.isEmpty() && youtubeId == null) return null
+    if (expanded.streams.isEmpty() && youtubeId == null && !expanded.placeholderOnly) return null
     val mergedCaptions = (captions + expanded.captions).distinctBy { it.url }
 
     return ResolvedMovieStream(
@@ -2361,6 +2411,7 @@ internal suspend fun resolveDizidadStreamOrNull(
         episodes = episodes,
         activeEpisodeUrl = epUrl.takeIf { episodes.isNotEmpty() || it != pageUrl },
         youtubeId = youtubeId,
+        unavailable = expanded.streams.isEmpty() && expanded.placeholderOnly,
     )
 }
 

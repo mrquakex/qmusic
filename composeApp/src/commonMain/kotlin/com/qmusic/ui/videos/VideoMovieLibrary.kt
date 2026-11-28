@@ -3,12 +3,16 @@ package com.qmusic.ui.videos
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.mutableStateOf
 import com.qmusic.settings.AppSettings
+import com.qmusic.ui.chat.DEFAULT_MOVIE_SOURCES
 import com.qmusic.ui.chat.MovieSource
 import com.qmusic.engine.video.VideoQuality
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -300,7 +304,7 @@ internal class MovieLibrary(
         streams[url]?.takeIf { it.at.elapsedNow() < STREAM_LIFETIME }?.let { return Result.success(it.stream) }
         val lookup = streamsLoading.getOrPut(url) {
             scope.async {
-                resolveExternalMovie(url, headers).map { r -> withYouTube(r) }.onSuccess { r ->
+                resolveExternalMovie(url, headers).map { r -> withElsewhere(url, withYouTube(r)) }.onSuccess { r ->
                     if (r.streams.isEmpty()) return@onSuccess
                     val entry = StreamEntry(TimeSource.Monotonic.markNow(), r)
                     streams.remove(url)
@@ -330,6 +334,107 @@ internal class MovieLibrary(
         return if (found.isEmpty()) r else r.copy(streams = found)
     }
 
+    // ------------------------------------------------------------------ the same film on another source
+
+    /** The sources the film tab shows (set by it): where a film its own site has no video for is looked for. */
+    var sources: List<MovieSource> = emptyList()
+
+    /** The site had only a short stand-in clip for [url]: the same film or episode from another source, if one has it. */
+    private suspend fun withElsewhere(url: String, r: ResolvedMovieStream): ResolvedMovieStream =
+        if (r.streams.isEmpty() && r.unavailable) elsewhere(url, r) ?: r else r
+
+    /**
+     * What [url] played turned out to be a stand-in clip (its length gave it away while playing): the same film or
+     * episode from another source, or [known] marked as unavailable when no other source has it.
+     */
+    suspend fun standIn(url: String, known: ResolvedMovieStream): ResolvedMovieStream {
+        streams.remove(url)
+        val base = known.copy(streams = emptyList(), captions = emptyList(), audioTracks = emptyList(), unavailable = true)
+        return elsewhere(url, base) ?: base
+    }
+
+    private class FilmTarget(val name: String, val year: String?, val season: Int?, val episode: Int?)
+
+    /** What to look for: the film's (or the series') name, its year, and for an episode its season and number. */
+    private fun targetOf(url: String, r: ResolvedMovieStream): FilmTarget? {
+        val epUrl = r.activeEpisodeUrl ?: url
+        val known = r.episodes.firstOrNull { it.pageUrl.equals(epUrl, ignoreCase = true) }
+        val numbers = URL_SEASON_EPISODE.find(epUrl) ?: URL_SEASON_EPISODE_PATH.find(epUrl)
+            ?: r.title?.let { TEXT_SEASON_EPISODE.find(it) }
+        val season = known?.season ?: numbers?.groupValues?.get(1)?.toIntOrNull()
+        val episode = known?.episode ?: numbers?.groupValues?.get(2)?.toIntOrNull()
+        val name = MovieHtmlParser.cleanMovieTitle(r.title)
+            ?.substringBefore(" · ")
+            ?.replace(SEASON_TAIL, "")
+            ?.trim()
+            ?.takeIf { it.length >= 2 }
+            ?: return null
+        return FilmTarget(name, r.year?.let { YEAR.find(it)?.value }, season, episode)
+    }
+
+    /** One name for one film whatever a site adds to it: no Turkish marks, no year, no "izle", letters and digits only. */
+    private fun filmKey(title: String): String =
+        foldTurkish(MovieHtmlParser.cleanMovieTitle(title) ?: title)
+            .replace(Regex("""\(\d{4}\)"""), " ")
+            .replace(Regex("""\b(?:izle|full|hd|turkce|dublaj|altyazili)\b"""), " ")
+            .filter { it.isLetterOrDigit() }
+
+    private fun sameFilm(card: MovieCard, target: FilmTarget): Boolean {
+        val key = filmKey(target.name)
+        if (key.isEmpty() || filmKey(card.title) != key) return false
+        val year = card.year?.let { YEAR.find(it)?.value } ?: YEAR.find(card.title)?.value
+        return year == null || target.year == null || year == target.year
+    }
+
+    /** A page of another source, resolved with a time limit; null when it has no real video either. */
+    private suspend fun playableAt(url: String, headers: Map<String, String>): ResolvedMovieStream? =
+        withTimeoutOrNull(RESOLVE_BUDGET_MS) { resolveExternalMovie(url, headers).getOrNull() }
+            ?.takeIf { !it.unavailable }
+
+    /** The playable answer for [target] on the source [card] came from (the matching episode for a series). */
+    private suspend fun playableOf(card: MovieCard, target: FilmTarget): ResolvedMovieStream? {
+        val page = playableAt(card.pageUrl, card.headers) ?: return null
+        val season = target.season
+        val episode = target.episode
+        if (season == null || episode == null) return page.takeIf { it.streams.isNotEmpty() }
+        val match = page.episodes.firstOrNull { it.season == season && it.episode == episode } ?: return null
+        if (page.activeEpisodeUrl.equals(match.pageUrl, ignoreCase = true) && page.streams.isNotEmpty()) return page
+        return playableAt(match.pageUrl, card.headers)?.takeIf { it.streams.isNotEmpty() }
+    }
+
+    /**
+     * The same film (or the same episode) on the other enabled sources: each is searched by name at once, then the
+     * matches are tried in the sources' order. Only the playable parts are taken; what the page shows (its episodes,
+     * its source) stays [r]'s.
+     */
+    private suspend fun elsewhere(url: String, r: ResolvedMovieStream): ResolvedMovieStream? {
+        val target = targetOf(url, r) ?: return null
+        val here = MovieHtmlParser.originOf(url)
+        val others = sources.ifEmpty { DEFAULT_MOVIE_SOURCES }
+            .filter { it.enabled && !MovieHtmlParser.originOf(it.normalizedBaseUrl).equals(here, ignoreCase = true) }
+            .sortedBy { it.order }
+        if (others.isEmpty()) return null
+        return withTimeoutOrNull(ELSEWHERE_BUDGET_MS) {
+            val pages = coroutineScope {
+                others.map { source ->
+                    async { withTimeoutOrNull(SEARCH_BUDGET_MS) { fetchMovieCatalog(source, target.name).getOrNull() } }
+                }.awaitAll()
+            }
+            for (page in pages) {
+                val card = page?.items?.firstOrNull { sameFilm(it, target) } ?: continue
+                val alt = playableOf(card, target) ?: continue
+                return@withTimeoutOrNull r.copy(
+                    streams = alt.streams,
+                    captions = alt.captions,
+                    audioTracks = alt.audioTracks,
+                    defaultAudioTrackId = alt.defaultAudioTrackId,
+                    unavailable = false,
+                )
+            }
+            null
+        }
+    }
+
     /** The kept answer did not play (expired, or the server moved it): the next lookup goes to the site. */
     fun forgetStream(url: String) {
         streams.remove(url)
@@ -350,6 +455,14 @@ internal class MovieLibrary(
         const val PROGRESS_STEP_MS = 15_000L
         val CATALOG_LIFETIME: Duration = Duration.parse("15m")
         val STREAM_LIFETIME: Duration = Duration.parse("8m")
+        const val ELSEWHERE_BUDGET_MS = 30_000L
+        const val SEARCH_BUDGET_MS = 10_000L
+        const val RESOLVE_BUDGET_MS = 15_000L
+        val URL_SEASON_EPISODE = Regex("""(?i)(\d+)-sezon-(\d+)-bolum""")
+        val URL_SEASON_EPISODE_PATH = Regex("""(?i)sezon-(\d+)/bolum-(\d+)""")
+        val TEXT_SEASON_EPISODE = Regex("""(?i)(\d+)\s*\.\s*Sezon\s*(\d+)\s*\.\s*B[öo]l[üu]m""")
+        val SEASON_TAIL = Regex("""(?i)\s*[-–:]?\s*\d+\s*\.\s*Sezon.*$""")
+        val YEAR = Regex("""(?:19|20)\d{2}""")
     }
 }
 

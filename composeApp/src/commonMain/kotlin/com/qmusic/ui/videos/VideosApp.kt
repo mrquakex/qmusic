@@ -66,6 +66,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlin.time.Duration.Companion.seconds
 import androidx.compose.animation.AnimatedVisibility
@@ -189,6 +190,22 @@ fun VideosApp(
     LaunchedEffect(playbackSpeed, watch?.video?.id, playback) {
         val w = watch ?: return@LaunchedEffect
         playback?.setSpeed(if (w.isLive()) 1f else playbackSpeed)
+    }
+    // A film that plays for two minutes or less is the site's stand-in clip ("cannot be played right now"), not the
+    // film: once it has really started (so the length is this video's, not the last one's), the controller looks
+    // for the film elsewhere. Catches what the playlists did not show (a plain MP4, a YouTube trailer).
+    LaunchedEffect(watch?.video?.id, watch?.quality?.videoUrl, playback) {
+        val w = watch ?: return@LaunchedEffect
+        val p = playback ?: return@LaunchedEffect
+        if (!isExternalVideoId(w.video.id) || w.quality?.isLive != false) return@LaunchedEffect
+        // The player takes a moment to drop the last video's length and position.
+        delay(1_500)
+        val (length, _) = combine(p.durationMs, p.positionMs) { d, pos -> d to pos }
+            .first { (d, pos) -> d > 0 && pos in 1_000L..d }
+        if (MovieHtmlParser.isStandInLength(length)) {
+            p.pause()
+            controller.standInPlaying()
+        }
     }
     // Where the video is, kept every few seconds so it can be picked up again.
     LaunchedEffect(watch?.video?.id, playback) {

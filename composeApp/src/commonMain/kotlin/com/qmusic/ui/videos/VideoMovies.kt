@@ -167,6 +167,8 @@ internal fun MoviesTab(
         val enabled = sources.filter { it.enabled }
         if (enabled.isEmpty()) com.qmusic.ui.chat.DEFAULT_MOVIE_SOURCES else enabled
     }
+    // A film its own site has no video for is looked for on these.
+    LaunchedEffect(activeSources) { controller.movies.sources = activeSources }
     // What the tab shows lives in the controller: the tab is taken down while a film plays, and coming back finds the
     // same source, search, genre, loaded pages, filters and scroll position.
     val mem = controller.movies.tab
@@ -1384,7 +1386,11 @@ private fun MovieDetailSheet(
                     selectedSeason = it.seasons.first()
                 }
                 if (it.streams.isEmpty()) {
-                    resolveErr = tr("No playable video was found on this page.", "Bu sayfada oynatılabilir video bulunamadı.")
+                    resolveErr = if (it.unavailable) {
+                        tr("This film is not available on this source right now.", "Bu film şu anda bu kaynakta yok.")
+                    } else {
+                        tr("No playable video was found on this page.", "Bu sayfada oynatılabilir video bulunamadı.")
+                    }
                 } else {
                     onResolved(it)
                 }

@@ -569,7 +569,8 @@ private fun PlayerBox(w: WatchState, playback: VideoPlayback?, s: VideoStrings, 
 
         when {
             playback == null -> Overlay(s.desktopWatch)
-            w.streamError || playError != null -> Overlay(s.streamError, s.retry) { controller.retryStream() }
+            w.streamError || playError != null ->
+                Overlay(if (w.streamUnavailable && playError == null) s.extras().movieUnavailable else s.streamError, s.retry) { controller.retryStream() }
             starting || w.streamLoading || (buffering && !isPlaying) -> Box(Modifier.fillMaxSize(), Alignment.Center) { PlayerSpinner() }
         }
         if (playback != null && w.quality != null && !w.streamError) {

@@ -171,6 +171,7 @@ private data class HlsExpansion(
     val streams: List<VideoQuality>,
     val audioTracks: List<VideoAudioTrack> = emptyList(),
     val defaultAudioTrackId: String? = null,
+    val placeholderOnly: Boolean = false,
 )
 
 /** Generic resolver's HTTP hook, backed by the shared OkHttp client (cookies, UA, Accept-Language). */
@@ -186,7 +187,7 @@ private val scraperPoster: ScraperFormPoster = { url, formParams, headers ->
 
 private suspend fun expandHlsMaster(streams: List<VideoQuality>): HlsExpansion {
     val r = expandGenericHls(streams, scraperFetch)
-    return HlsExpansion(r.streams, r.audioTracks, r.defaultAudioTrackId)
+    return HlsExpansion(r.streams, r.audioTracks, r.defaultAudioTrackId, r.placeholderOnly)
 }
 
 actual suspend fun fetchMovieCatalog(
@@ -267,6 +268,7 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
                 streams = expanded.streams,
                 audioTracks = expanded.audioTracks,
                 defaultAudioTrackId = expanded.defaultAudioTrackId,
+                unavailable = expanded.placeholderOnly,
             )
             streamCache[trimmed] = TimedEntry(now, resolved)
             return@runCatching resolved
@@ -284,6 +286,7 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
                 streams = expanded.streams,
                 audioTracks = expanded.audioTracks,
                 defaultAudioTrackId = expanded.defaultAudioTrackId,
+                unavailable = expanded.placeholderOnly,
             )
             streamCache[trimmed] = TimedEntry(now, resolved)
             return@runCatching resolved
@@ -387,7 +390,7 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
         val expanded = expandHlsMaster(streams.distinctBy { it.videoUrl })
         // Nothing to play directly, but the page shows a YouTube video: the film library plays that one instead.
         val youtubeId = if (expanded.streams.isEmpty()) MovieHtmlParser.extractYouTubeEmbedId(html) else null
-        if (expanded.streams.isEmpty() && youtubeId == null) error("Bu sayfada doğrudan oynatılabilir video akışı bulunamadı")
+        if (expanded.streams.isEmpty() && youtubeId == null && !expanded.placeholderOnly) error("Bu sayfada doğrudan oynatılabilir video akışı bulunamadı")
 
         val resolved = ResolvedMovieStream(
             title = pageTitle,
@@ -400,6 +403,7 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
             audioTracks = expanded.audioTracks,
             defaultAudioTrackId = expanded.defaultAudioTrackId,
             youtubeId = youtubeId,
+            unavailable = expanded.streams.isEmpty() && expanded.placeholderOnly,
         )
         if (streamCache.size > 100) streamCache.clear()
         streamCache[trimmed] = TimedEntry(now, resolved)

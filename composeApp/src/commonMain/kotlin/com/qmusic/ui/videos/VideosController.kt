@@ -174,6 +174,8 @@ data class WatchState(
     val quality: VideoQuality? = null,
     val streamLoading: Boolean = true,
     val streamError: Boolean = false,
+    /** With [streamError]: the film's site (and every other source) had only a short stand-in clip, no real video. */
+    val streamUnavailable: Boolean = false,
     val related: List<VideoEntry> = emptyList(),
     val relatedContinuation: String? = null,
     val liked: Boolean = false,
@@ -744,10 +746,15 @@ class VideosController(
         }
     }
 
-    private suspend fun loadExternalStream(id: String, url: String, video: VideoItem) {
+    private suspend fun loadExternalStream(
+        id: String,
+        url: String,
+        video: VideoItem,
+        lookup: (suspend () -> Result<ResolvedMovieStream>)? = null,
+    ) {
         val headers = externalHeaders[id].orEmpty()
         // The detail sheet has usually resolved this page already: its answer is taken instead of asking again.
-        movies.resolve(url, headers).fold(
+        (lookup?.invoke() ?: movies.resolve(url, headers)).fold(
             onSuccess = { resolved ->
                 val cleanedResolvedTitle = MovieHtmlParser.cleanMovieTitle(resolved.title)?.takeIf { it.isNotBlank() }
                 val rawTitle = cleanedResolvedTitle ?: video.title
@@ -806,6 +813,7 @@ class VideosController(
                             caption = caption,
                             streamLoading = false,
                             streamError = streams.isEmpty(),
+                            streamUnavailable = streams.isEmpty() && resolved.unavailable,
                             movieSeriesUrl = w.movieSeriesUrl ?: resolved.seriesUrl,
                             movieSeriesTitle = baseSeriesTitle ?: rawTitle,
                             movieTvshowId = w.movieTvshowId ?: resolved.tvshowId,
@@ -826,6 +834,7 @@ class VideosController(
                         details = VideoDetails(id = id, title = video.title, channelName = video.channelName, description = ""),
                         streamLoading = false,
                         streamError = true,
+                        streamUnavailable = false,
                     )
                 }
             },
@@ -1104,7 +1113,7 @@ class VideosController(
     fun retryStream() {
         val w = _watch.value ?: return
         val id = w.video.id
-        _watch.update { it?.copy(streamLoading = true, streamError = false) }
+        _watch.update { it?.copy(streamLoading = true, streamError = false, streamUnavailable = false) }
         val extUrl = externalUrlOf(id)
         // A stream kept from before may be the one that stopped working: retrying asks the site again.
         if (extUrl != null) movies.forgetStream(extUrl)
@@ -1112,6 +1121,41 @@ class VideosController(
         watchJob = scope.launch {
             if (extUrl != null) loadExternalStream(id, extUrl, w.video)
             else loadStream(id)
+        }
+    }
+
+    /** Stand-in clips already seen (video id and stream), so one clip sends the film elsewhere only once. */
+    private val standInsSeen = HashSet<String>()
+
+    /**
+     * The film that started plays for two minutes or less: the site's stand-in clip ("this episode cannot be played
+     * right now"), not the film. Another player of the page is taken if there is one, else the same film or episode
+     * on another source, else the page says the film is not on this source.
+     */
+    fun standInPlaying() {
+        val w = _watch.value ?: return
+        val id = w.video.id
+        val url = externalUrlOf(id) ?: return
+        val bad = w.quality ?: return
+        if (bad.isLive || !standInsSeen.add(id + "|" + bad.videoUrl)) return
+        val badHost = MovieHtmlParser.originOf(bad.videoUrl)
+        val others = w.qualities.filter { MovieHtmlParser.originOf(it.videoUrl) != badHost }
+        if (others.isNotEmpty()) {
+            _watch.update { cur -> if (cur?.video?.id != id) cur else cur.copy(qualities = others, quality = others.pickDefault(maxHeight())) }
+            return
+        }
+        val known = ResolvedMovieStream(
+            title = w.movieSeriesTitle ?: w.video.title,
+            year = w.movieYear,
+            episodes = w.movieEpisodesBySeason.values.flatten(),
+            activeEpisodeUrl = w.movieActiveEpisodeUrl ?: url,
+        )
+        watchJob?.cancel()
+        _watch.update { cur ->
+            if (cur?.video?.id != id) cur else cur.copy(qualities = emptyList(), quality = null, streamLoading = true, streamError = false)
+        }
+        watchJob = scope.launch {
+            loadExternalStream(id, url, w.video) { Result.success(movies.standIn(url, known)) }
         }
     }
 
