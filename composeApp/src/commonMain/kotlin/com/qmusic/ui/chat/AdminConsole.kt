@@ -174,6 +174,15 @@ val DEFAULT_MOVIE_SOURCES = listOf(
         order = 2,
     ),
     MovieSource(
+        id = "trt1",
+        name = "TRT 1",
+        baseUrl = "https://www.trt1.com.tr",
+        catalogPath = "/diziler",
+        searchPath = "/diziler",
+        enabled = true,
+        order = 2,
+    ),
+    MovieSource(
         id = "diziyou",
         name = "Diziyou",
         baseUrl = "https://diziyou.net",
