@@ -2418,6 +2418,23 @@ private fun CinemaFeaturedBanner(
     }
 }
 
+/** A small action under the showcase: an icon over its name. */
+@Composable
+private fun HeroAction(label: String, onClick: () -> Unit, icon: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .pressScale(0.92f)
+            .clip(QMusicShapes.small)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        icon()
+        Text(label, color = VideoColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
 @Composable
 private fun TopIconButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     Box(
