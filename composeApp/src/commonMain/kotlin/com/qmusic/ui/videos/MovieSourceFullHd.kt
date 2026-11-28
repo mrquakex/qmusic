@@ -183,7 +183,8 @@ internal suspend fun resolveFullHdStreamOrNull(
                     if (file == null) return@async null
                     val streamHeaders = headers + ("Referer" to MovieHtmlParser.originOf(res.finalUrl) + "/")
                     GenericStreamResult(
-                        streams = listOf(VideoQuality(height = 1080, fps = 25, videoUrl = file, audioUrl = null, isLive = false, headers = streamHeaders)),
+                        // The atom player's address has no ".m3u8" but is always an HLS master.
+                        streams = listOf(VideoQuality(height = 1080, fps = 25, videoUrl = file, audioUrl = null, isLive = false, headers = streamHeaders, isHls = true)),
                         captions = captions,
                     )
                 } else {

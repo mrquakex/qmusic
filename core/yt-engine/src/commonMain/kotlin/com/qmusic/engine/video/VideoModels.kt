@@ -153,6 +153,11 @@ data class VideoQuality(
     val audioUrl: String?,
     val isLive: Boolean = false,
     val headers: Map<String, String> = emptyMap(),
+    /**
+     * Known to be an HLS playlist (it was read as one, or its player said so) even when its address does not end in
+     * `.m3u8`: some film sites serve their playlists from bare paths, which the player would otherwise take for a file.
+     */
+    val isHls: Boolean = false,
 ) {
     val label: String get() = if (isLive) "Auto" else if (height <= 0) "HD" else if (fps > 30) "${height}p$fps" else "${height}p"
 }

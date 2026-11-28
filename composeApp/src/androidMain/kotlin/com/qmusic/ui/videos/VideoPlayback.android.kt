@@ -272,7 +272,7 @@ internal class ExoVideoPlayback(context: Context) : VideoPlayback {
                 .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                 .build()
         }
-        val isHls = quality.isLive || MovieHtmlParser.isHlsCandidateUrl(quality.videoUrl)
+        val isHls = quality.isLive || quality.isHls || MovieHtmlParser.isHlsCandidateUrl(quality.videoUrl)
         val isDash = quality.videoUrl.contains(".mpd", ignoreCase = true)
 
         val pictureItem = MediaItem.Builder()

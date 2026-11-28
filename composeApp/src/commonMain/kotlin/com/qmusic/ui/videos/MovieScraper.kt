@@ -1865,7 +1865,7 @@ internal suspend fun resolveGenericStreams(
 internal suspend fun expandGenericHls(found: List<VideoQuality>, fetch: ScraperFetcher): GenericStreamResult {
     // Every stream is asked for with headers its server accepts (its variants inherit them).
     val streams = found.map { it.copy(headers = MovieHtmlParser.playableHeaders(it.videoUrl, it.headers)) }
-    val candidates = streams.filter { MovieHtmlParser.isHlsCandidateUrl(it.videoUrl) }
+    val candidates = streams.filter { it.isHls || MovieHtmlParser.isHlsCandidateUrl(it.videoUrl) }
     if (candidates.isEmpty()) return GenericStreamResult(streams = streams)
     val standIns = HashSet<String>()
     for (master in candidates.take(4)) {
@@ -1884,10 +1884,14 @@ internal suspend fun expandGenericHls(found: List<VideoQuality>, fetch: ScraperF
             standIns += master.videoUrl
             continue
         }
-        if (parsed.variants.isEmpty()) return GenericStreamResult(streams = kept)
+        // What was read as a playlist plays as one, whatever its address looks like.
+        val isPlaylist = fetched.body.trimStart().startsWith("#EXTM3U")
+        if (parsed.variants.isEmpty()) {
+            return GenericStreamResult(streams = kept.map { if (isPlaylist && it.videoUrl == master.videoUrl) it.copy(isHls = true) else it })
+        }
         val rest = kept.filterNot { it.videoUrl == master.videoUrl }
         return GenericStreamResult(
-            streams = (parsed.variants + rest).distinctBy { it.videoUrl to it.audioUrl },
+            streams = (parsed.variants.map { it.copy(isHls = true) } + rest).distinctBy { it.videoUrl to it.audioUrl },
             audioTracks = parsed.audioTracks,
             defaultAudioTrackId = parsed.defaultAudioTrackId,
         )
