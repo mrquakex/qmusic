@@ -147,6 +147,31 @@ internal fun effectiveMovieSources(admin: List<MovieSource>): List<MovieSource> 
     return (admin.filter { it.enabled } + builtIn).distinctBy { site(it) }.sortedBy { it.order }
 }
 
+/** A source's site name without "www." (`showtv.com.tr`), to tell sources apart whatever id the admins gave them. */
+internal fun movieSourceHost(source: MovieSource): String =
+    source.normalizedBaseUrl.substringAfter("://").removePrefix("www.").substringBefore('/').lowercase()
+
+/** The film archive the home is built from: the one with the most to browse that is on, else the first source. */
+internal fun primaryMovieSource(sources: List<MovieSource>): MovieSource? {
+    val preferred = listOf("fullhdfilmizlesene", "filmmodu", "hdfilmcehennemi")
+    return preferred.firstNotNullOfOrNull { name -> sources.firstOrNull { movieSourceHost(it).contains(name) } }
+        ?: sources.firstOrNull()
+}
+
+/** One shelf of the film home: its caption and the sites (by name) whose first pages fill it. */
+internal class MovieShelf(val key: String, val en: String, val tr: String, val hosts: List<String>)
+
+internal val MOVIE_SHELVES = listOf(
+    MovieShelf(
+        "tv-series", "TURKISH SERIES ON TV", "KANALLARDA YERLİ DİZİLER",
+        listOf("showtv.com.tr", "startv.com.tr", "kanald.com.tr", "atv.com.tr", "nowtv.com.tr", "trt1.com.tr"),
+    ),
+    MovieShelf("foreign-series", "FOREIGN SERIES", "YABANCI DİZİLER", listOf("diziyou.net")),
+    MovieShelf("films", "MORE FILMS", "DAHA FAZLA FİLM", listOf("filmmodu.cc", "hdfilmcehennemi.vip", "fullhdfilmizlesene.now")),
+    MovieShelf("series-archive", "TURKISH SERIES ARCHIVE", "YERLİ DİZİ ARŞİVİ", listOf("dizidad.com")),
+    MovieShelf("shows", "SHOWS", "YARIŞMA VE PROGRAMLAR", listOf("tv8.com.tr")),
+)
+
 internal fun movieGridColumnCount(widthDp: Float): Int = when {
     widthDp >= 1100f -> 5
     widthDp >= 840f -> 4
@@ -181,8 +206,9 @@ internal fun MoviesTab(
     // What the tab shows lives in the controller: the tab is taken down while a film plays, and coming back finds the
     // same source, search, genre, loaded pages, filters and scroll position.
     val mem = controller.movies.tab
-    var selectedSourceId by mem.selectedSourceId
-    val activeSource = activeSources.firstOrNull { it.id == selectedSourceId } ?: activeSources.firstOrNull()
+    // The home, its genres and its grid come from the film archive with the most to browse; nobody picks a source
+    // (the other sources fill the shelves below and every search).
+    val activeSource = remember(activeSources) { primaryMovieSource(activeSources) }
 
     var linkDialogOpen by remember { mutableStateOf(false) }
     var topMenu by remember { mutableStateOf(false) }
@@ -216,7 +242,7 @@ internal fun MoviesTab(
     val movieHistory by library.history.collectAsState()
     val myList by library.favorites.collectAsState()
     val recentSearches by library.searches.collectAsState()
-    var searchAll by mem.searchAll   // search every source at once
+    val searchAll = true   // a search always asks every source at once
     var searchFocused by remember { mutableStateOf(false) }
     var sort by mem.sort
     var minRating by mem.minRating   // "Puan 7+"
@@ -259,9 +285,11 @@ internal fun MoviesTab(
             loadMoreError = false
             val results = coroutineScope { activeSources.map { source -> async { library.catalog(source, query, null) } }.awaitAll() }
             val lists = results.map { it.getOrNull()?.items.orEmpty() }
+            // Dealt in turn, the same film once, then the titles that match the words best first (the deal order
+            // stays among equals, so every source still shows near the top).
             val merged = buildList {
                 for (i in 0 until (lists.maxOfOrNull { it.size } ?: 0)) lists.forEach { l -> l.getOrNull(i)?.let(::add) }
-            }.distinctBy { it.pageUrl }.let(::mergeSameFilms)
+            }.distinctBy { it.pageUrl }.let(::mergeSameFilms).sortedBy { matchRank(it.title, query) ?: Int.MAX_VALUE }
             cards = merged
             mem.loadedKey = loadKey
             nextPageUrl = null
@@ -401,12 +429,6 @@ internal fun MoviesTab(
 
     fun tr(en: String, tr: String) = if (english) en else tr
 
-    /** "Kaynak 2": the sources are numbered, their sites are not named (empty when there is only one). */
-    fun sourceLabel(src: com.qmusic.ui.chat.MovieSource?): String {
-        val i = activeSources.indexOfFirst { it.id == src?.id }
-        return if (activeSources.size < 2 || i < 0) "" else tr("Source ${i + 1}", "Kaynak ${i + 1}")
-    }
-
     fun submitSearch() {
         val q = searchQuery.trim()
         library.rememberSearch(q)
@@ -520,6 +542,30 @@ internal fun MoviesTab(
             if (items.isNotEmpty()) genreRows = genreRows + (url to items)
         }
     }
+    // Shelves from the other sources, by kind (Turkish series on the channels, foreign series...), each dealt from its
+    // sources' first pages in turn, loaded in the background and kept in the cache like the genre rows.
+    var shelfRows by remember { mutableStateOf<Map<String, List<MovieCard>>>(emptyMap()) }
+    LaunchedEffect(activeSources, activeSource?.id) {
+        val primaryHost = activeSource?.let(::movieSourceHost)
+        for (shelf in MOVIE_SHELVES) {
+            val sources = activeSources.filter { s -> movieSourceHost(s) != primaryHost && shelf.hosts.any { movieSourceHost(s).endsWith(it) } }
+            if (sources.isEmpty()) continue
+            val lists = coroutineScope {
+                sources.map { src ->
+                    async {
+                        val page = library.cachedCatalog(src, "", null)?.takeIf { library.isCatalogFresh(src, "", null) }
+                            ?: library.catalog(src, "", null).getOrNull()
+                            ?: library.cachedCatalog(src, "", null)
+                        page?.items.orEmpty().filter { it.poster != null }
+                    }
+                }.awaitAll()
+            }
+            val dealt = buildList {
+                for (i in 0 until (lists.maxOfOrNull { it.size } ?: 0)) lists.forEach { l -> l.getOrNull(i)?.let(::add) }
+            }.distinctBy { it.pageUrl }.let(::mergeSameFilms).take(ROW_SIZE)
+            if (dealt.isNotEmpty()) shelfRows = shelfRows + (shelf.key to dealt)
+        }
+    }
     val countLabel = { n: Int, more: Boolean -> if (more) "$n+" else "$n" }
 
     // Speak a title instead of typing it (the phone's own speech recognition).
@@ -619,31 +665,6 @@ internal fun MoviesTab(
                                 onDismissRequest = { topMenu = false },
                                 modifier = Modifier.background(VideoColors.Surface),
                             ) {
-                                if (activeSources.size > 1) {
-                                    activeSources.forEach { src ->
-                                        DropdownMenuItem(
-                                            text = { Text(sourceLabel(src), color = VideoColors.Text, fontSize = 14.sp) },
-                                            trailingIcon = {
-                                                if (src.id == activeSource?.id) {
-                                                    Icon(QMusicIcons.Check, null, tint = VideoColors.Text, modifier = Modifier.size(16.dp))
-                                                }
-                                            },
-                                            onClick = {
-                                                topMenu = false
-                                                if (src.id != activeSource?.id) {
-                                                    selectedSourceId = src.id
-                                                    selectedGenreUrl = null
-                                                    // On the search page the same words are searched in the other source.
-                                                    if (page != FilmPage.SEARCH) {
-                                                        submittedQuery = ""
-                                                        searchQuery = ""
-                                                        controller.clearMovieSearch()
-                                                    }
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
                                 DropdownMenuItem(
                                     text = { Text(x.movieLinkTitle, color = VideoColors.Text, fontSize = 14.sp) },
                                     leadingIcon = { Icon(VideoIcons.Film, null, tint = VideoColors.TextSecondary, modifier = Modifier.size(16.dp)) },
@@ -838,14 +859,6 @@ internal fun MoviesTab(
                             }
                         }
 
-                        // Where to search: this source, or all of them at once.
-                        if (showSearchUi && activeSources.size > 1 && (searchQuery.isNotBlank() || submittedQuery.isNotBlank())) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                CinemaPill(tr("This source", "Bu kaynak"), selected = !searchAll) { searchAll = false }
-                                CinemaPill(tr("All sources", "Tüm kaynaklar"), selected = searchAll) { searchAll = true }
-                            }
-                        }
-
                         if (showHomeUi && genres.isNotEmpty()) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 item(key = "genre-all") {
@@ -868,7 +881,7 @@ internal fun MoviesTab(
                         val status: Pair<String, Pair<String, () -> Unit>?>? = when {
                             loading || loadError != null -> null
                             localQuery != null -> tr("${gridCards.size} match on this page", "Bu sayfada ${gridCards.size} eşleşme") to
-                                (tr("Search source", "Kaynakta ara") to { submitSearch() })
+                                (tr("Search all", "Hepsinde ara") to { submitSearch() })
                             submittedQuery.isNotBlank() -> tr(
                                 "${countLabel(cards.size, nextPageUrl != null)} results for “$submittedQuery”",
                                 "“$submittedQuery” için ${countLabel(cards.size, nextPageUrl != null)} sonuç",
@@ -976,7 +989,7 @@ internal fun MoviesTab(
                     loadError != null -> item(key = "movies-error") {
                         CinemaEmptyState(
                             icon = QMusicIcons.CloudOff,
-                            title = tr("Couldn't reach the source", "Kaynağa ulaşılamadı"),
+                            title = tr("Couldn't load films", "Filmler yüklenemedi"),
                             body = loadError ?: s.loadError,
                             primaryLabel = s.retry,
                             primaryIcon = QMusicIcons.Refresh,
@@ -998,17 +1011,17 @@ internal fun MoviesTab(
                             },
                             body = when {
                                 localQuery != null -> tr(
-                                    "Not on the loaded page. Search the whole source instead.",
-                                    "Yüklenen sayfada yok. Tüm kaynakta aramayı dene.",
+                                    "Not among the titles shown. Search every source for it.",
+                                    "Gösterilenler arasında yok. Bütün kaynaklarda ara.",
                                 )
                                 searching -> tr(
-                                    "Check the spelling, try a shorter title or switch to another source.",
-                                    "Yazımı kontrol et, daha kısa bir ad dene ya da başka bir kaynağa geç.",
+                                    "Every source was searched. Check the spelling or try a shorter title.",
+                                    "Bütün kaynaklarda arandı. Yazımı kontrol et ya da daha kısa bir ad dene.",
                                 )
-                                else -> tr("Try another genre or source.", "Başka bir tür ya da kaynak dene.")
+                                else -> tr("Try another genre.", "Başka bir tür dene.")
                             },
                             primaryLabel = when {
-                                localQuery != null -> tr("Search source", "Kaynakta ara")
+                                localQuery != null -> tr("Search all", "Hepsinde ara")
                                 searching -> tr("Clear search", "Aramayı temizle")
                                 selectedGenreLabel != null -> s.filterAll
                                 else -> s.retry
@@ -1063,6 +1076,25 @@ internal fun MoviesTab(
                                         progressOf = { progressOf[it.pageUrl] ?: 0f },
                                         inListOf = { it.pageUrl in listUrls },
                                     )
+                                }
+                            }
+                            MOVIE_SHELVES.forEach { shelf ->
+                                val list = shelfRows[shelf.key]
+                                if (!list.isNullOrEmpty()) {
+                                    item(key = "shelf-${shelf.key}") {
+                                        CinemaRow(
+                                            caption = tr(shelf.en, shelf.tr),
+                                            cards = list,
+                                            tablet = tablet,
+                                            watchTogetherLabel = x.watchTogether,
+                                            seeAllLabel = null,
+                                            onSeeAll = null,
+                                            onOpen = { selectedCard = it },
+                                            onWatchTogether = together,
+                                            progressOf = { progressOf[it.pageUrl] ?: 0f },
+                                            inListOf = { it.pageUrl in listUrls },
+                                        )
+                                    }
                                 }
                             }
                             rowGenres.forEach { (label, url) ->
