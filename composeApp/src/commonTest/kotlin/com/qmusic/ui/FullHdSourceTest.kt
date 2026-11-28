@@ -86,4 +86,20 @@ class FullHdSourceTest {
         assertEquals("https://a.test/film/kara-sovalye/", merged[0].pageUrl)
         assertEquals("https://b.test/p.jpg", merged[0].poster)
     }
+
+    @Test
+    fun cardsWithoutAYearJoinTheFilmAndNeverASeries() {
+        val merged = mergeSameFilms(
+            listOf(
+                MovieCard(title = "Gassal", pageUrl = "https://a.test/gassal/", year = "2003"),
+                MovieCard(title = "Gassal izle", pageUrl = "https://b.test/gassal-izle/"),
+                MovieCard(title = "Gassal", pageUrl = "https://c.test/gassal-2019/", year = "2019"),
+                MovieCard(title = "Gassal", pageUrl = "https://www.nowtv.com.tr/dizi/gassal"),
+            ),
+        )
+        assertEquals(3, merged.size)
+        assertEquals("https://a.test/gassal/", merged[0].pageUrl)
+        assertEquals("https://c.test/gassal-2019/", merged[1].pageUrl)
+        assertEquals("https://www.nowtv.com.tr/dizi/gassal", merged[2].pageUrl)
+    }
 }

@@ -1857,6 +1857,9 @@ internal suspend fun resolveGenericStreams(
     return expanded.copy(captions = found.captions)
 }
 
+/** The integer attributes a player reads from a master playlist: the ones a 32-bit integer can overflow. */
+private val HLS_HUGE_NUMBER = Regex("""(?i)(?:AVERAGE-BANDWIDTH|BANDWIDTH)\s*=\s*(\d+)""")
+
 /**
  * Opens the first HLS candidate in [streams] and, if it is a master playlist, replaces it with its
  * `#EXT-X-STREAM-INF` quality variants and `#EXT-X-MEDIA` audio tracks. Media playlists and failures
@@ -1897,9 +1900,13 @@ internal suspend fun expandGenericHls(found: List<VideoQuality>, fetch: ScraperF
         // The master itself goes first as "Auto": the player then moves between its qualities as the connection
         // allows (a fixed 1080p stalls every few seconds on a slow film server). The single qualities follow for
         // anyone who picks one.
+        // A master whose numbers do not fit a 32-bit integer (a BANDWIDTH of 3016522000) cannot be read by the player:
+        // it stops with IO_UNSPECIFIED. Such a master is left out; its single qualities (clean media playlists) play.
+        val unreadableMaster = HLS_HUGE_NUMBER.findAll(fetched.body).any { (it.groupValues[1].toLongOrNull() ?: Long.MAX_VALUE) > Int.MAX_VALUE }
         val adaptive = master.copy(height = 0, audioUrl = null, isHls = true)
+        val first = if (unreadableMaster) emptyList() else listOf(adaptive)
         return GenericStreamResult(
-            streams = (listOf(adaptive) + parsed.variants.map { it.copy(isHls = true) } + rest).distinctBy { it.videoUrl to it.audioUrl },
+            streams = (first + parsed.variants.map { it.copy(isHls = true) } + rest).distinctBy { it.videoUrl to it.audioUrl },
             audioTracks = parsed.audioTracks,
             defaultAudioTrackId = parsed.defaultAudioTrackId,
         )

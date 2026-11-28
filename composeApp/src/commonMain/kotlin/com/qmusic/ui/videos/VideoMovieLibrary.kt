@@ -493,20 +493,49 @@ internal fun movieTitleKey(title: String): String =
  * are one film: a name alone joins different works (NOW's series "Yeraltı" and the 1995 film "Yeraltı").
  */
 internal fun mergeSameFilms(cards: List<MovieCard>): List<MovieCard> {
-    val byKey = LinkedHashMap<String, MovieCard>()
+    // One slot per film, in the order the cards came. A slot is "name | kind | year" (year "" while no card of it
+    // knows one). A series and a film of the same name never meet: the kind comes from the site of the card.
+    val slots = ArrayList<Pair<String, MovieCard>>()
+    fun join(kept: MovieCard, card: MovieCard) = kept.copy(
+        poster = kept.poster ?: card.poster,
+        rating = kept.rating ?: card.rating,
+        subtitle = kept.subtitle ?: card.subtitle,
+        qualityBadge = kept.qualityBadge ?: card.qualityBadge,
+        year = kept.year ?: card.year,
+    )
     for (card in cards) {
         val name = movieTitleKey(card.title)
-        val year = card.year?.let { Regex("""(?:19|20)\d{2}""").find(it)?.value }
-        val key = if (name.isEmpty() || year == null) card.pageUrl else "$name|$year"
-        val kept = byKey[key]
-        byKey[key] = kept?.copy(
-            poster = kept.poster ?: card.poster,
-            rating = kept.rating ?: card.rating,
-            subtitle = kept.subtitle ?: card.subtitle,
-            qualityBadge = kept.qualityBadge ?: card.qualityBadge,
-        ) ?: card
+        if (name.isEmpty()) {
+            slots += card.pageUrl to card
+            continue
+        }
+        val year = card.year?.let { MERGE_YEAR.find(it)?.value }.orEmpty()
+        val base = name + "|" + isSeriesCard(card)
+        // Same name and kind: the same year joins; a card without a year joins whichever film of that name is there
+        // (the first), and a card with a year joins a yearless one that came before it. Two known, different years
+        // are two films (the 2003 and the 2019 "Gassal").
+        val at = slots.indexOfFirst { (k, c) ->
+            val kept = k.substringBefore('#')
+            if (kept != base) return@indexOfFirst false
+            val keptYear = c.year?.let { MERGE_YEAR.find(it)?.value }.orEmpty()
+            year.isEmpty() || keptYear.isEmpty() || keptYear == year
+        }
+        if (at < 0) slots += (base + "#" + slots.size) to card else slots[at] = slots[at].first to join(slots[at].second, card)
     }
-    return byKey.values.toList()
+    return slots.map { it.second }
+}
+
+private val MERGE_YEAR = Regex("""(?:19|20)\d{2}""")
+
+/** Series sites and TV channels: their cards are series, whatever the name says. */
+private val SERIES_SITES = listOf(
+    "showtv.com.tr", "startv.com.tr", "kanald.com.tr", "atv.com.tr", "nowtv.com.tr", "trt1.com.tr", "tv8.com.tr",
+    "dizidad.com", "diziyou", "dizimom", "dizimag", "dizibox", "dizilla",
+)
+
+internal fun isSeriesCard(card: MovieCard): Boolean {
+    val host = card.pageUrl.substringAfter("://").substringBefore('/').lowercase()
+    return SERIES_SITES.any { it in host }
 }
 
 /** A short, plain explanation of why a film source or stream could not be reached, instead of the raw error. */
