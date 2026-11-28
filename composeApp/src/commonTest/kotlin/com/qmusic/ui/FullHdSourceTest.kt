@@ -1,6 +1,7 @@
 package com.qmusic.ui
 
 import com.qmusic.ui.videos.MovieHtmlParser
+import com.qmusic.ui.videos.FullHdSource
 import com.qmusic.ui.videos.mergeSameFilms
 import com.qmusic.ui.videos.MovieCard
 import kotlin.test.Test
@@ -56,15 +57,15 @@ class FullHdSourceTest {
     fun decodesThePlayersOfAFilmPage() {
         val html = """<script>var scx = {"atom":{"tt":"QXRvbQ==","sx":{"p":[],"t":["nUE0pUZ6Yl9lLKOcMUMcMP5ipzpiqatiqwS4AGLlMJD2ZQL="]},"order":1}};
 </script>"""
-        assertTrue(MovieHtmlParser.isFullHdPage("https://example.test/film/x/", html))
-        assertEquals(listOf("Atom" to "https://rapidvid.org/vx/v1x562ed606"), MovieHtmlParser.extractFullHdPlayers(html))
+        assertTrue(FullHdSource.isFullHdPage("https://example.test/film/x/", html))
+        assertEquals(listOf("Atom" to "https://rapidvid.org/vx/v1x562ed606"), FullHdSource.extractFullHdPlayers(html))
     }
 
     @Test
     fun decodesTheAtomPlayerSettings() {
         val page = "<script>window._p8='==gPysVW70ERLtHV1hWautUZ1lkRL9WZ4o3cMt0dGdVbLljSFVWbMplW11EROxmUKd2M3YlT4BlbbtmOFd2eYpUZ3B1bbRzT180dx1HZ5VVSmJ3SrJlaXp0Yy1lbLZnS7Zmd7olYyUUWb12SrJlaTB3YydnbLpTduJlaTZjWrpnaL12SZx1dyo1Y4RFNl92Uw9UePZTT4J3elp3UKdGcMxGUrNDSmxGerx0aMplW45WVklnU1YWbUFXT6BFNOlHc8ZGeUtUZx1kaRxWM0wla5xmSs1EWbxGcsxUcMZUTrp2RlxGcsxUdMxnZ';</script>"
-        val json = assertNotNull(MovieHtmlParser.decodeAtomPlayerConfig(page))
-        val (file, captions) = MovieHtmlParser.parseAtomPlayerConfig(json, "https://rapidvid.org/vx/abc")
+        val json = assertNotNull(FullHdSource.decodeAtomPlayerConfig(page))
+        val (file, captions) = FullHdSource.parseAtomPlayerConfig(json, "https://rapidvid.org/vx/abc")
         assertEquals("https://s1.test/m9/abc", file)
         assertEquals(1, captions.size)
         assertEquals("https://subs.test/abc/1.vtt", captions[0].url)

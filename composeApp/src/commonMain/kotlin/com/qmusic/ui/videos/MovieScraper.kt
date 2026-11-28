@@ -170,7 +170,7 @@ internal object MovieHtmlParser {
     private val ATTR_TITLE = Regex("""(?i)\btitle\s*=\s*["']([^"']+)["']""")
     private val HEADING_TEXT = Regex("""(?is)<h[1-6][^>]*>(.*?)</h[1-6]>""")
     private val POSTER_TITLE_REGEX = Regex("""(?is)<strong\b[^>]*\bclass\s*=\s*["'][^"']*\bposter-title\b[^"']*["'][^>]*>(.*?)</strong>""")
-    private val STRIP_TAGS = Regex("""<[^>]+>""")
+    internal val STRIP_TAGS = Regex("""<[^>]+>""")
     private val QUALITY_HINT = Regex("""(?i)(2160|1440|1080|720|480|360)p""")
     private val YEAR_REGEX = Regex("""\b((?:19[5-9]\d|20[0-3]\d))\b""")
     private val RATING_REGEX = Regex("""(?i)(?:imdb|puan|rating|★|⭐)?\s*\b([1-9][.,]\d)\b""")
@@ -280,240 +280,6 @@ internal object MovieHtmlParser {
         var seconds = 0.0
         HLS_EXTINF.findAll(text).forEach { seconds += it.groupValues[1].toDoubleOrNull() ?: 0.0 }
         return (seconds * 1000).toLong()
-    }
-
-    // ------------------------------------------------------------------ FullHDFilmizlesene
-
-    private val FULLHD_CARD = Regex("""(?is)<li\s+class\s*=\s*["']film["'][^>]*>(.*?)</li>""")
-    private val FULLHD_HREF = Regex("""(?i)<a\b[^>]*\bclass\s*=\s*["']tt["'][^>]*\bhref\s*=\s*["']([^"']+)["']""")
-    private val FULLHD_TITLE = Regex("""(?is)<span\b[^>]*\bclass\s*=\s*["']film-title["'][^>]*>(.*?)</span>""")
-    private val FULLHD_YEAR = Regex("""(?i)<span\b[^>]*\bclass\s*=\s*["']film-yil["'][^>]*>\s*(\d{4})""")
-    private val FULLHD_IMDB = Regex("""(?i)<span\b[^>]*\bclass\s*=\s*["']imdb["'][^>]*>\s*([0-9]+(?:[.,][0-9]+)?)""")
-    private val FULLHD_GENRES = Regex("""(?is)<span\b[^>]*\bclass\s*=\s*["']ktt["'][^>]*>(.*?)</span>""")
-    private val FULLHD_DUB = Regex("""(?is)<span\b[^>]*\bclass\s*=\s*["']trz[^"']*["'][^>]*>(.*?)</span>""")
-    private val FULLHD_POSTER = Regex("""(?i)\bdata-src\s*=\s*["'](https?://[^"']+)["']""")
-    private val FULLHD_NEXT = Regex("""(?i)<a\b[^>]*\bclass\s*=\s*["']ileri["'][^>]*\bhref\s*=\s*["']([^"']+)["']""")
-    private val FULLHD_GENRE_LINK = Regex("""(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']*/filmizle/[^"']+)["'][^>]*>(.*?)</a>""")
-    private val FULLHD_H1 = Regex("""(?is)<h1\b[^>]*>(.*?)</h1>""")
-    private val FULLHD_SYNOPSIS = Regex("""(?is)<div\b[^>]*\bclass\s*=\s*["']ozet-ic["'][^>]*>(.*?)</div>""")
-    private val FULLHD_DESC_YEAR = Regex("""(?i)<meta\b[^>]*\bname\s*=\s*["']description["'][^>]*\bcontent\s*=\s*["'][^"']*\((\d{4})\)""")
-    private val FULLHD_SCX = Regex("""(?s)var\s+scx\s*=\s*(\{.*?\})\s*;\s*(?:\n|</script>)""")
-    private val ATOM_P8 = Regex("""window\._p8\s*=\s*['"]([A-Za-z0-9+/=_-]+)['"]""")
-    private val SCX_PLAYER = Regex("""(?s)"([A-Za-z0-9_-]+)"\s*:\s*\{\s*"tt"\s*:\s*"([^"]*)"\s*,\s*"sx"\s*:\s*\{(.*?)\}\s*(?:,\s*"order"\s*:\s*(\d+))?""")
-    private val SCX_LIST = Regex("""(?s)"[tp]"\s*:\s*\[(.*?)]""")
-    private val JSON_STRING = Regex(""""((?:[^"\\]|\\.)*)"""")
-
-    fun isFullHdPage(pageUrl: String, html: String = ""): Boolean =
-        pageUrl.contains("fullhdfilmizlesene", ignoreCase = true) || html.contains("var scx =")
-
-    private fun plainText(raw: String): String =
-        decodeEntities(STRIP_TAGS.replace(raw, " ")).replace(Regex("\\s+"), " ").trim()
-
-    /** A FullHDFilmizlesene list (home, search, genre, year): its `<li class="film">` cards, next page and genres. */
-    fun extractFullHdCatalogPage(
-        html: String,
-        pageUrl: String,
-        sourceName: String,
-        headers: Map<String, String> = emptyMap(),
-    ): MovieCatalogPage? {
-        if (!isFullHdPage(pageUrl, html)) return null
-        val items = ArrayList<MovieCard>()
-        val seen = HashSet<String>()
-        FULLHD_CARD.findAll(html).forEach { m ->
-            val block = m.groupValues[1]
-            val href = FULLHD_HREF.find(block)?.groupValues?.get(1)?.let { resolveUrl(pageUrl, it) } ?: return@forEach
-            if (!seen.add(href)) return@forEach
-            val title = FULLHD_TITLE.find(block)?.groupValues?.get(1)?.let(::plainText)?.takeIf { it.isNotEmpty() }
-                ?: return@forEach
-            val dub = FULLHD_DUB.find(block)?.groupValues?.get(1)?.let(::plainText).orEmpty()
-            items += MovieCard(
-                title = title,
-                pageUrl = href,
-                poster = FULLHD_POSTER.find(block)?.groupValues?.get(1),
-                subtitle = FULLHD_GENRES.find(block)?.groupValues?.get(1)?.let(::plainText)?.takeIf { it.isNotEmpty() },
-                year = FULLHD_YEAR.find(block)?.groupValues?.get(1),
-                rating = FULLHD_IMDB.find(block)?.groupValues?.get(1)?.replace(',', '.'),
-                qualityBadge = when {
-                    dub.contains("Dublaj", ignoreCase = true) -> "DUBLAJ"
-                    dub.contains("Altyaz", ignoreCase = true) -> "ALTYAZI"
-                    else -> null
-                },
-                sourceName = sourceName,
-                headers = headers,
-            )
-        }
-        if (items.isEmpty()) return null
-        val next = FULLHD_NEXT.find(html)?.groupValues?.get(1)?.let { resolveUrl(pageUrl, it) }
-            ?.takeIf { !it.equals(pageUrl, ignoreCase = true) }
-        val genres = ArrayList<Pair<String, String>>()
-        val seenGenres = HashSet<String>()
-        FULLHD_GENRE_LINK.findAll(html).forEach { g ->
-            if (genres.size >= 24) return@forEach
-            val href = resolveUrl(pageUrl, g.groupValues[1]) ?: return@forEach
-            val label = plainText(g.groupValues[2])
-                .replace(Regex("""(?i)\s+(?:filmleri|filmler)(?:\s+izle)?$"""), "")
-                .trim()
-            if (label.length in 2..26 && seenGenres.add(label.lowercase())) genres += label to href
-        }
-        return MovieCatalogPage(items = items, nextPageUrl = next, genres = genres)
-    }
-
-    /** A film page's own title, synopsis and year (its `<h1>`, the summary box, the description's "(2014)"). */
-    fun extractFullHdMeta(html: String): Triple<String?, String?, String?> = Triple(
-        FULLHD_H1.find(html)?.groupValues?.get(1)?.let(::plainText)?.takeIf { it.isNotEmpty() },
-        FULLHD_SYNOPSIS.find(html)?.groupValues?.get(1)?.let(::plainText)?.takeIf { it.isNotEmpty() },
-        FULLHD_DESC_YEAR.find(html)?.groupValues?.get(1),
-    )
-
-    /**
-     * The players a FullHDFilmizlesene film page offers, in the page's order: `var scx = {"atom": {"tt": base64 name,
-     * "sx": {"t": [...], "p": [...]}, "order": 1}, ...}`, each address ROT13 then Base64.
-     */
-    fun extractFullHdPlayers(html: String): List<Pair<String, String>> {
-        val scx = FULLHD_SCX.find(html)?.groupValues?.get(1) ?: return emptyList()
-        val players = ArrayList<Triple<Int, String, String>>()
-        SCX_PLAYER.findAll(scx).forEach { m ->
-            val name = decodeBase64String(m.groupValues[2])?.trim()?.takeIf { it.isNotEmpty() } ?: m.groupValues[1]
-            val order = m.groupValues[4].toIntOrNull() ?: 99
-            SCX_LIST.findAll(m.groupValues[3]).forEach { list ->
-                JSON_STRING.findAll(list.groupValues[1]).forEach { s ->
-                    val raw = s.groupValues[1].replace("\\/", "/")
-                    val url = decodeBase64String(rot13(raw))?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
-                        ?: decodeBase64String(raw)?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
-                        ?: raw.takeIf { it.startsWith("http", ignoreCase = true) }
-                    if (url != null) players += Triple(order, name, url)
-                }
-            }
-        }
-        return players.sortedBy { it.first }.map { it.second to it.third }.distinctBy { it.second }
-    }
-
-    /**
-     * The settings of an "atom" (rapidvid) player page, as JSON: `window._p8` read backwards and Base64-decoded, each
-     * character moved back by the key "K9L" (its code mod 5, plus one), then Base64-decoded again.
-     */
-    fun decodeAtomPlayerConfig(html: String): String? {
-        val raw = ATOM_P8.find(html)?.groupValues?.get(1) ?: return null
-        val first = decodeBase64String(raw.reversed()) ?: return null
-        val key = "K9L"
-        val shifted = buildString(first.length) {
-            first.forEachIndexed { i, c -> append((c.code - (key[i % 3].code % 5 + 1)).toChar()) }
-        }
-        return decodeBase64String(shifted)
-    }
-
-    /** From an atom player's settings: its HLS address (`cm`, H.264) and its subtitle files (`ct`). */
-    fun parseAtomPlayerConfig(json: String, playerUrl: String): Pair<String?, List<VideoCaption>> {
-        val file = extractJsonStringField(json, "\"cm\"")?.takeIf { it.startsWith("http", ignoreCase = true) }
-            ?: extractJsonStringField(json, "\"tm\"")?.takeIf { it.startsWith("http", ignoreCase = true) }
-        val captions = ArrayList<VideoCaption>()
-        val ct = Regex("""(?s)"ct"\s*:\s*\[(.*?)]""").find(json)?.groupValues?.get(1).orEmpty()
-        Regex("""(?s)\{(.*?)\}""").findAll(ct).forEach { t ->
-            val body = "{" + t.groupValues[1] + "}"
-            val url = extractJsonStringField(body, "\"file\"")?.let { resolveUrl(playerUrl, it) } ?: return@forEach
-            val label = extractJsonStringField(body, "\"label\"")?.trim().orEmpty().ifEmpty { "Türkçe" }
-            val folded = label.lowercase()
-            val lang = when {
-                folded.contains("ingilizce") || folded.contains("english") -> "en"
-                folded.contains("forced") -> "tr-forced"
-                else -> "tr"
-            }
-            captions += VideoCaption(language = lang, label = label, url = url, auto = false, mimeType = "text/vtt")
-        }
-        return file to captions
-    }
-
-    // ------------------------------------------------------------------ Show TV (the channel's own site)
-
-    private val SHOWTV_CARD = Regex("""(?is)<a\b[^>]*\bhref\s*=\s*["'](/dizi/tanitim/([a-z0-9-]+)/\d+)["'][^>]*>(.*?)</a>""")
-    private val SHOWTV_IMG = Regex("""(?is)<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*\balt\s*=\s*["']([^"']+)["']""")
-    private val SHOWTV_GENRE = Regex("""(?is)<a\b[^>]*\bhref\s*=\s*["'](/diziler/[a-z0-9-]+)["'][^>]*>(.*?)</a>""")
-    private val SHOWTV_EPISODE = Regex("""(?i)["'](/dizi/tum_bolumler/([a-z0-9-]+?)-sezon-(\d+)-bolum-(\d+)-izle/\d+)["']""")
-    private val SHOWTV_VIDEO = Regex("""(?is)\bdata-hope-video\s*=\s*"([^"]+)"""")
-    private val SHOWTV_M3U8 = Regex("""(?s)"m3u8"\s*:\s*\[\s*\{[^}]*?"src"\s*:\s*"([^"]+)"""")
-    private val SHOWTV_MP4 = Regex("""(?s)"label"\s*:\s*"(\d+)p"\s*,\s*"src"\s*:\s*"([^"]+\.mp4[^"]*)"""")
-
-    fun isShowTvPage(pageUrl: String): Boolean = pageUrl.contains("showtv.com.tr", ignoreCase = true)
-
-    /** The square poster Show TV keeps for each series, by its address name (`kizilcik-serbeti`). */
-    fun showTvPoster(slug: String): String = "https://mo.ciner.com.tr/showtv/iu/400x400/$slug.jpg"
-
-    /** A Show TV series list (`/diziler`, a genre, the archive): its series cards and its genres. */
-    fun extractShowTvCatalogPage(html: String, pageUrl: String, sourceName: String, headers: Map<String, String> = emptyMap()): MovieCatalogPage? {
-        if (!isShowTvPage(pageUrl)) return null
-        val items = ArrayList<MovieCard>()
-        val seen = HashSet<String>()
-        SHOWTV_CARD.findAll(html).forEach { m ->
-            val img = SHOWTV_IMG.find(m.groupValues[3]) ?: return@forEach
-            val href = resolveUrl(pageUrl, m.groupValues[1]) ?: return@forEach
-            if (!seen.add(href)) return@forEach
-            val title = decodeEntities(img.groupValues[2]).trim().takeIf { it.isNotEmpty() } ?: return@forEach
-            items += MovieCard(
-                title = title,
-                pageUrl = href,
-                poster = img.groupValues[1].takeIf { it.startsWith("http") } ?: showTvPoster(m.groupValues[2]),
-                qualityBadge = "YERLİ",
-                sourceName = sourceName,
-                headers = headers,
-            )
-        }
-        if (items.isEmpty()) return null
-        val genres = ArrayList<Pair<String, String>>()
-        val seenGenres = HashSet<String>()
-        SHOWTV_GENRE.findAll(html).forEach { g ->
-            val href = resolveUrl(pageUrl, g.groupValues[1]) ?: return@forEach
-            val label = decodeEntities(STRIP_TAGS.replace(g.groupValues[2], " ")).replace(Regex("\\s+"), " ").trim()
-            if (label.length in 2..26 && seenGenres.add(label.lowercase())) genres += label to href
-        }
-        return MovieCatalogPage(items = items, genres = genres)
-    }
-
-    /** Show TV's search suggestions (`/arama/oneriler?q=`): only the series among them, with their posters. */
-    fun parseShowTvSearchJson(json: String, origin: String, sourceName: String, headers: Map<String, String>): List<MovieCard> {
-        val out = ArrayList<MovieCard>()
-        Regex("""(?s)\{[^{}]*?"url"\s*:\s*"([^"]+)"[^{}]*?\}""").findAll(json).forEach { m ->
-            val item = m.value
-            val url = extractJsonStringField(item, "\"url\"") ?: return@forEach
-            val slug = Regex("""/dizi/tanitim/([a-z0-9-]+)/\d+""").find(url)?.groupValues?.get(1) ?: return@forEach
-            val title = extractJsonStringField(item, "\"title\"")
-                ?.replace(Regex("""(?i)\s+(?:son|yeni)\s+b[öo]l[üu]m.*$"""), "")
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?: return@forEach
-            val href = resolveUrl("$origin/", url) ?: return@forEach
-            if (out.none { it.pageUrl == href }) {
-                out += MovieCard(title = title, pageUrl = href, poster = showTvPoster(slug), qualityBadge = "YERLİ", sourceName = sourceName, headers = headers)
-            }
-        }
-        return out
-    }
-
-    /** Every episode a Show TV series page lists (its episode picker), as season and episode number. */
-    fun extractShowTvEpisodes(html: String, pageUrl: String): List<MovieEpisode> {
-        val out = LinkedHashMap<String, MovieEpisode>()
-        SHOWTV_EPISODE.findAll(html).forEach { m ->
-            val href = resolveUrl(pageUrl, m.groupValues[1]) ?: return@forEach
-            val season = m.groupValues[3].toIntOrNull() ?: return@forEach
-            val episode = m.groupValues[4].toIntOrNull() ?: return@forEach
-            out.getOrPut(href) { MovieEpisode(season = season, episode = episode, title = "$episode. Bölüm", pageUrl = href) }
-        }
-        return out.values.sortedWith(compareBy<MovieEpisode> { it.season }.thenBy { it.episode })
-    }
-
-    /** The series page an episode page belongs to: the `/dizi/tanitim/` link whose name starts its own address. */
-    fun extractShowTvSeriesUrl(html: String, pageUrl: String): String? {
-        val own = SHOWTV_EPISODE.find("\"" + pageUrl.substringAfter("showtv.com.tr") + "\"")?.groupValues?.get(2)
-        val links = Regex("""(?i)["'](/dizi/tanitim/([a-z0-9-]+)/\d+)["']""").findAll(html).toList()
-        val pick = links.firstOrNull { own != null && own.startsWith(it.groupValues[2]) } ?: return null
-        return resolveUrl(pageUrl, pick.groupValues[1])
-    }
-
-    /** An episode page's video: the HLS master in its player's settings, or else its sharpest MP4. */
-    fun extractShowTvVideo(html: String): String? {
-        val settings = SHOWTV_VIDEO.find(html)?.groupValues?.get(1)?.let(::decodeEntities) ?: return null
-        SHOWTV_M3U8.find(settings)?.groupValues?.get(1)?.replace("\\/", "/")?.let { return it }
-        return SHOWTV_MP4.findAll(settings).maxByOrNull { it.groupValues[1].toIntOrNull() ?: 0 }
-            ?.groupValues?.get(2)?.replace("\\/", "/")
     }
 
     /** The YouTube video a page's player iframe shows (`youtube.com/embed/{id}`), or null when it has none. */
@@ -680,7 +446,7 @@ internal object MovieHtmlParser {
         return body
     }
 
-    private fun extractJsonStringField(json: String, quotedKey: String): String? {
+    internal fun extractJsonStringField(json: String, quotedKey: String): String? {
         var searchFrom = 0
         while (searchFrom < json.length) {
             val keyIdx = json.indexOf(quotedKey, searchFrom)
@@ -951,7 +717,7 @@ internal object MovieHtmlParser {
         return extractEmbedIframes(unwrapped, requestUrl).firstOrNull()
     }
 
-    private fun rot13(s: String): String = buildString(s.length) {
+    internal fun rot13(s: String): String = buildString(s.length) {
         for (ch in s) {
             append(
                 when (ch) {
@@ -1756,8 +1522,8 @@ internal object MovieHtmlParser {
 
     /** Extracts a full cinema catalog page: movie cards with year/rating/badge, pagination link, and genre pills. */
     fun extractCatalogPage(html: String, pageUrl: String, sourceName: String, headers: Map<String, String> = emptyMap()): MovieCatalogPage {
-        if (isFullHdPage(pageUrl, html)) {
-            extractFullHdCatalogPage(html, pageUrl, sourceName, headers)?.let { return it }
+        if (FullHdSource.isFullHdPage(pageUrl, html)) {
+            FullHdSource.extractFullHdCatalogPage(html, pageUrl, sourceName, headers)?.let { return it }
         }
         if (isDizidadPage(pageUrl, html)) {
             extractDizidadCatalogPage(html, pageUrl, sourceName, headers)?.let { return it }
@@ -1982,7 +1748,7 @@ private fun mediaQuality(url: String, headers: Map<String, String>, height: Int?
 }
 
 /** Runs [block], turning failures into null but never swallowing coroutine cancellation. */
-private suspend inline fun <T> probeOrNull(block: () -> T?): T? = try {
+internal suspend inline fun <T> probeOrNull(block: () -> T?): T? = try {
     block()
 } catch (e: kotlin.coroutines.cancellation.CancellationException) {
     throw e
@@ -2648,134 +2414,6 @@ internal suspend fun resolveDizidadStreamOrNull(
         episodes = episodes,
         activeEpisodeUrl = epUrl.takeIf { episodes.isNotEmpty() || it != pageUrl },
         youtubeId = youtubeId,
-        unavailable = expanded.streams.isEmpty() && expanded.placeholderOnly,
-    )
-}
-
-/**
- * Resolves a FullHDFilmizlesene film page: its players come from `var scx` (addresses ROT13 + Base64); an "atom"
- * (rapidvid) player gives its HLS master in `window._p8` (1080p, Turkish and original audio, Turkish subtitles); any
- * other player goes through the generic embed resolver. The trailer the page also carries (a YouTube embed) is never
- * taken for the film.
- */
-internal suspend fun resolveFullHdStreamOrNull(
-    pageUrl: String,
-    html: String,
-    headers: Map<String, String>,
-    fetch: ScraperFetcher,
-): ResolvedMovieStream? {
-    if (!MovieHtmlParser.isFullHdPage(pageUrl, html)) return null
-    val players = MovieHtmlParser.extractFullHdPlayers(html)
-    if (players.isEmpty()) return null
-    val origin = MovieHtmlParser.originOf(pageUrl)
-    val found = supervisorScope {
-        players.take(3).map { (_, embed) ->
-            async {
-                val res = probeOrNull { fetch(embed, headers, "$origin/") } ?: return@async null
-                val config = MovieHtmlParser.decodeAtomPlayerConfig(res.body)
-                if (config != null) {
-                    val (file, captions) = MovieHtmlParser.parseAtomPlayerConfig(config, res.finalUrl)
-                    if (file == null) return@async null
-                    val streamHeaders = headers + ("Referer" to MovieHtmlParser.originOf(res.finalUrl) + "/")
-                    GenericStreamResult(
-                        streams = listOf(VideoQuality(height = 1080, fps = 25, videoUrl = file, audioUrl = null, isLive = false, headers = streamHeaders)),
-                        captions = captions,
-                    )
-                } else {
-                    resolveGenericStreams(res.finalUrl, res.body, headers, fetch, maxDepth = 2, maxPerLevel = 3, expandHls = false)
-                }
-            }
-        }.awaitAll()
-    }.filterNotNull()
-    val streams = found.flatMap { it.streams }.distinctBy { it.videoUrl }
-    val captions = found.flatMap { it.captions }.distinctBy { it.url }
-    val expanded = expandGenericHls(streams, fetch)
-    if (expanded.streams.isEmpty() && !expanded.placeholderOnly) return null
-    val (title, synopsis, year) = MovieHtmlParser.extractFullHdMeta(html)
-    return ResolvedMovieStream(
-        title = title ?: MovieHtmlParser.cleanMovieTitle(MovieHtmlParser.extractTitle(html)),
-        poster = MovieHtmlParser.extractPoster(html, pageUrl),
-        synopsis = synopsis ?: MovieHtmlParser.extractSynopsis(html),
-        year = year ?: MovieHtmlParser.extractYear(html),
-        rating = MovieHtmlParser.extractRating(html),
-        streams = expanded.streams,
-        captions = (captions + expanded.captions).distinctBy { it.url },
-        audioTracks = expanded.audioTracks,
-        defaultAudioTrackId = expanded.defaultAudioTrackId,
-        unavailable = expanded.streams.isEmpty() && expanded.placeholderOnly,
-    )
-}
-
-/**
- * Show TV's series lists and search, or null for any other source. The home is `/diziler` (the series on air); the
- * search goes to the site's own suggestions, which name the series pages.
- */
-internal suspend fun fetchShowTvCatalogOrNull(
-    source: MovieSource,
-    query: String,
-    pageUrlOverride: String?,
-    headers: Map<String, String>,
-    fetch: ScraperFetcher,
-): MovieCatalogPage? {
-    if (!MovieHtmlParser.isShowTvPage(source.baseUrl)) return null
-    val origin = source.normalizedBaseUrl
-    val q = query.trim()
-    if (q.isNotEmpty() && pageUrlOverride.isNullOrBlank()) {
-        val url = "$origin/arama/oneriler?q=" + MovieHtmlParser.percentEncode(q)
-        val res = probeOrNull { fetch(url, headers + ("X-Requested-With" to "XMLHttpRequest"), "$origin/") } ?: return MovieCatalogPage()
-        return MovieCatalogPage(items = MovieHtmlParser.parseShowTvSearchJson(res.body, origin, source.name, headers))
-    }
-    val target = pageUrlOverride?.takeIf { it.isNotBlank() } ?: (origin + source.catalogPath.trim().ifEmpty { "/diziler" })
-    val res = probeOrNull { fetch(target, headers, "$origin/") } ?: return null
-    return MovieHtmlParser.extractShowTvCatalogPage(res.body, res.finalUrl, source.name, headers) ?: MovieCatalogPage()
-}
-
-/**
- * Resolves a Show TV series page (`/dizi/tanitim/...`, which opens on its newest episode) or episode page
- * (`/dizi/tum_bolumler/...`): every episode comes from the series page's episode picker, the video from the episode
- * page's player settings (an HLS master up to 1080p, played without the site's ads).
- */
-internal suspend fun resolveShowTvStreamOrNull(
-    pageUrl: String,
-    html: String,
-    headers: Map<String, String>,
-    fetch: ScraperFetcher,
-): ResolvedMovieStream? {
-    if (!MovieHtmlParser.isShowTvPage(pageUrl)) return null
-    val origin = MovieHtmlParser.originOf(pageUrl)
-    val isEpisode = pageUrl.contains("/tum_bolumler/", ignoreCase = true)
-    val seriesUrl = if (isEpisode) MovieHtmlParser.extractShowTvSeriesUrl(html, pageUrl) else pageUrl.takeIf { it.contains("/dizi/tanitim/") }
-    val seriesHtml = when {
-        !isEpisode -> html
-        seriesUrl != null -> probeOrNull { fetch(seriesUrl, headers, "$origin/") }?.body
-        else -> null
-    }
-    val episodes = seriesHtml?.let { MovieHtmlParser.extractShowTvEpisodes(it, seriesUrl ?: pageUrl) }.orEmpty()
-    val epUrl = if (isEpisode) pageUrl else episodes.lastOrNull()?.pageUrl ?: return null
-    val epHtml = if (isEpisode) html else probeOrNull { fetch(epUrl, headers, pageUrl) }?.body ?: return null
-    val video = MovieHtmlParser.extractShowTvVideo(epHtml) ?: return null
-    val streamHeaders = headers + ("Referer" to "$origin/")
-    val expanded = expandGenericHls(
-        listOf(VideoQuality(height = 1080, fps = 25, videoUrl = video, audioUrl = null, isLive = false, headers = streamHeaders)),
-        fetch,
-    )
-    if (expanded.streams.isEmpty() && !expanded.placeholderOnly) return null
-    val seriesTitle = seriesHtml?.let { MovieHtmlParser.extractTitle(it) }
-        ?.replace(Regex("""(?i)\s*\|\s*Show\s*TV.*$"""), "")
-        ?.trim()
-        ?.takeIf { it.isNotEmpty() }
-    return ResolvedMovieStream(
-        title = seriesTitle ?: MovieHtmlParser.cleanMovieTitle(MovieHtmlParser.extractTitle(epHtml)),
-        poster = seriesHtml?.let { MovieHtmlParser.extractPoster(it, seriesUrl ?: pageUrl) } ?: MovieHtmlParser.extractPoster(epHtml, epUrl),
-        synopsis = seriesHtml?.let { MovieHtmlParser.extractSynopsis(it) },
-        streams = expanded.streams,
-        audioTracks = expanded.audioTracks,
-        defaultAudioTrackId = expanded.defaultAudioTrackId,
-        seasons = episodes.map { it.season }.distinct().sorted(),
-        seriesOrigin = origin,
-        seriesUrl = seriesUrl,
-        episodes = episodes,
-        activeEpisodeUrl = epUrl,
         unavailable = expanded.streams.isEmpty() && expanded.placeholderOnly,
     )
 }

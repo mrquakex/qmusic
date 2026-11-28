@@ -220,6 +220,24 @@ actual suspend fun fetchMovieCatalog(
         val target = pageUrlOverride?.takeIf { it.isNotBlank() } ?: MovieHtmlParser.buildSourceUrl(source, query)
         catalogCache[target]?.takeIf { now - it.at < CATALOG_TTL_MS }?.let { return@runCatching it.value }
 
+        val atvPage = fetchAtvCatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
+        if (atvPage != null) {
+            if (atvPage.items.isNotEmpty()) {
+                if (catalogCache.size > 60) catalogCache.clear()
+                catalogCache[target] = TimedEntry(now, atvPage)
+            }
+            return@runCatching atvPage
+        }
+
+        val starPage = fetchStarCatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
+        if (starPage != null) {
+            if (starPage.items.isNotEmpty()) {
+                if (catalogCache.size > 60) catalogCache.clear()
+                catalogCache[target] = TimedEntry(now, starPage)
+            }
+            return@runCatching starPage
+        }
+
         val showTvPage = fetchShowTvCatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
         if (showTvPage != null) {
             if (showTvPage.items.isNotEmpty()) {
@@ -303,6 +321,20 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
 
         val html = fetched.body
         val finalUrl = fetched.finalUrl
+
+        resolveAtvStreamOrNull(finalUrl, html, headers, scraperFetch)?.let { av ->
+            if (streamCache.size > 100) streamCache.clear()
+            streamCache[trimmed] = TimedEntry(now, av)
+            av.activeEpisodeUrl?.let { epUrl -> streamCache[epUrl] = TimedEntry(now, av) }
+            return@runCatching av
+        }
+
+        resolveStarStreamOrNull(finalUrl, html, headers, scraperFetch)?.let { sr ->
+            if (streamCache.size > 100) streamCache.clear()
+            streamCache[trimmed] = TimedEntry(now, sr)
+            sr.activeEpisodeUrl?.let { epUrl -> streamCache[epUrl] = TimedEntry(now, sr) }
+            return@runCatching sr
+        }
 
         resolveShowTvStreamOrNull(finalUrl, html, headers, scraperFetch)?.let { st ->
             if (streamCache.size > 100) streamCache.clear()
