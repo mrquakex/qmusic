@@ -304,7 +304,7 @@ internal class MovieLibrary(
         streams[url]?.takeIf { it.at.elapsedNow() < STREAM_LIFETIME }?.let { return Result.success(it.stream) }
         val lookup = streamsLoading.getOrPut(url) {
             scope.async {
-                val first = resolveExternalMovie(url, headers).map { r -> withElsewhere(url, withYouTube(r)) }
+                val first = resolveExternalMovie(url, headers).map { r -> withElsewhere(url, withYouTube(r)).withPlayableHeaders() }
                 val own = first.getOrNull()
                 // The page did not open, or had nothing to play at all: the film is looked for by its name elsewhere,
                 // and that source's page is taken whole (this one gave nothing to show).
@@ -330,6 +330,10 @@ internal class MovieLibrary(
         }
         return lookup.await()
     }
+
+    /** Each stream with the headers its server accepts (a resolver that did not expand it may have set others). */
+    private fun ResolvedMovieStream.withPlayableHeaders(): ResolvedMovieStream =
+        copy(streams = streams.map { it.copy(headers = MovieHtmlParser.playableHeaders(it.videoUrl, it.headers)) })
 
     /** A page that only embeds a YouTube video gets that video's streams, so it plays like any other film. */
     private suspend fun withYouTube(r: ResolvedMovieStream): ResolvedMovieStream {

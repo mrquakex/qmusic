@@ -264,6 +264,19 @@ internal object MovieHtmlParser {
         return m.groupValues[1].trimEnd('/') to m.groupValues[2]
     }
 
+    /** Video servers that refuse a Referer from other sites (Twitter's answers 403) and play with none at all. */
+    private val NO_REFERER_HOSTS = listOf("twimg.com")
+
+    /**
+     * The headers a stream at [url] is asked for with: the page's Referer and Origin are left out for the servers in
+     * [NO_REFERER_HOSTS] (many sites keep their episodes on Twitter's video server, which turns them away).
+     */
+    fun playableHeaders(url: String, headers: Map<String, String>): Map<String, String> {
+        val host = url.substringAfter("://").substringBefore('/').substringBefore(':').lowercase()
+        if (NO_REFERER_HOSTS.none { host == it || host.endsWith(".$it") }) return headers
+        return headers.filterKeys { !it.equals("Referer", ignoreCase = true) && !it.equals("Origin", ignoreCase = true) }
+    }
+
     /** Anything this short is a site's stand-in clip, not a film or an episode. */
     const val STAND_IN_MAX_MS = 120_000L
 
@@ -1843,7 +1856,9 @@ internal suspend fun resolveGenericStreams(
  * now"), not the film: it is dropped and the next candidate (another player of the same page) is tried. When nothing
  * but stand-ins was found, the result is empty with [GenericStreamResult.placeholderOnly] set.
  */
-internal suspend fun expandGenericHls(streams: List<VideoQuality>, fetch: ScraperFetcher): GenericStreamResult {
+internal suspend fun expandGenericHls(found: List<VideoQuality>, fetch: ScraperFetcher): GenericStreamResult {
+    // Every stream is asked for with headers its server accepts (its variants inherit them).
+    val streams = found.map { it.copy(headers = MovieHtmlParser.playableHeaders(it.videoUrl, it.headers)) }
     val candidates = streams.filter { MovieHtmlParser.isHlsCandidateUrl(it.videoUrl) }
     if (candidates.isEmpty()) return GenericStreamResult(streams = streams)
     val standIns = HashSet<String>()
