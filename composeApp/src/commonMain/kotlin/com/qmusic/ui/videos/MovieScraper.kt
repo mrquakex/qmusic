@@ -100,6 +100,11 @@ data class ResolvedMovieStream(
     val seriesUrl: String? = null,
     val episodes: List<MovieEpisode> = emptyList(),
     val activeEpisodeUrl: String? = null,
+    /**
+     * The page plays a YouTube video and nothing else (some sites embed the channel's official upload, e.g. tabii's
+     * first episodes): [streams] is then empty and the film library looks this id up with the app's YouTube engine.
+     */
+    val youtubeId: String? = null,
 )
 
 /**
@@ -172,6 +177,8 @@ internal object MovieHtmlParser {
     private val FILM_DATA_K = Regex("""(?i)\bdata-k\s*=\s*["']([^"']+)["']""")
     private val CSRF_TOKEN = Regex("""(?i)<meta\b[^>]*\bname\s*=\s*["']csrf-token["'][^>]*\bcontent\s*=\s*["']([^"']+)["']""")
     private val BEPLAYER_REGEX = Regex("""(?is)bePlayer\s*\(\s*['"]([A-Za-z0-9+/=]+)['"]\s*,\s*['"](\{.+?\})['"]""")
+    private val YOUTUBE_EMBED_REGEX = Regex("""(?i)(?:youtube(?:-nocookie)?\.com/embed/|youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])""")
+    private val IFRAME_SRC_REGEX = Regex("""(?is)<iframe\b[^>]*\bsrc\s*=\s*["']([^"']+)["']""")
     private val PEACEMAKER_IFRAME_REGEX = Regex("""(?i)(https?://[^"'<>\s]+?)/tv/video/([a-zA-Z0-9]+)""")
     private val DIZIDAD_EPISODE_LINK = Regex("""(?i)href\s*=\s*["'](https?://(?:www\.)?(?:dizidad|dizimom)[^"']+(?:sezon|bolum)[^"']*)["']""")
     private val PEACEMAKER_STREAM_FILE = Regex("""(?i)"file"\s*:\s*"([^"]+\.m3u8[^"]*)"""")
@@ -250,6 +257,11 @@ internal object MovieHtmlParser {
         val m = PEACEMAKER_IFRAME_REGEX.find(html) ?: PEACEMAKER_IFRAME_REGEX.find(pageUrl) ?: return null
         return m.groupValues[1].trimEnd('/') to m.groupValues[2]
     }
+
+    /** The YouTube video a page's player iframe shows (`youtube.com/embed/{id}`), or null when it has none. */
+    fun extractYouTubeEmbedId(html: String): String? =
+        IFRAME_SRC_REGEX.findAll(html)
+            .firstNotNullOfOrNull { m -> YOUTUBE_EMBED_REGEX.find(m.groupValues[1])?.groupValues?.getOrNull(1) }
 
     /** Extracts Peacemaker player hash for Dizimom/Dizidad episodes. */
     fun extractPeacemakerHash(html: String, pageUrl: String): String? =
@@ -2328,7 +2340,9 @@ internal suspend fun resolveDizidadStreamOrNull(
     } else {
         resolveGenericStreams(epUrl, epHtml, headers, fetch, expandHls = true)
     }
-    if (expanded.streams.isEmpty()) return null
+    // An episode the site shows as the channel's own YouTube upload: it plays through the YouTube engine instead.
+    val youtubeId = if (expanded.streams.isEmpty()) MovieHtmlParser.extractYouTubeEmbedId(epHtml) else null
+    if (expanded.streams.isEmpty() && youtubeId == null) return null
     val mergedCaptions = (captions + expanded.captions).distinctBy { it.url }
 
     return ResolvedMovieStream(
@@ -2346,6 +2360,7 @@ internal suspend fun resolveDizidadStreamOrNull(
         seriesUrl = pageUrl.takeIf { it.contains("/diziler/", ignoreCase = true) },
         episodes = episodes,
         activeEpisodeUrl = epUrl.takeIf { episodes.isNotEmpty() || it != pageUrl },
+        youtubeId = youtubeId,
     )
 }
 

@@ -4,6 +4,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.mutableStateOf
 import com.qmusic.settings.AppSettings
 import com.qmusic.ui.chat.MovieSource
+import com.qmusic.engine.video.VideoQuality
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -80,7 +82,12 @@ private data class StoredCatalog(
  * loaded (so switching tabs or sources does not wait on the site again) and the streams already resolved (so the detail
  * sheet's lookup is the one the player uses, instead of resolving the same page twice).
  */
-internal class MovieLibrary(private val settings: AppSettings, private val scope: CoroutineScope) {
+internal class MovieLibrary(
+    private val settings: AppSettings,
+    private val scope: CoroutineScope,
+    /** The app's YouTube engine: the streams of a YouTube video id (for pages that only embed one). */
+    private val youtubeStreams: suspend (String) -> List<VideoQuality> = { emptyList() },
+) {
 
     /** What the film tab is showing; kept here so a film opened from it does not reset it. */
     val tab = MovieTabMemory()
@@ -293,7 +300,7 @@ internal class MovieLibrary(private val settings: AppSettings, private val scope
         streams[url]?.takeIf { it.at.elapsedNow() < STREAM_LIFETIME }?.let { return Result.success(it.stream) }
         val lookup = streamsLoading.getOrPut(url) {
             scope.async {
-                resolveExternalMovie(url, headers).onSuccess { r ->
+                resolveExternalMovie(url, headers).map { r -> withYouTube(r) }.onSuccess { r ->
                     if (r.streams.isEmpty()) return@onSuccess
                     val entry = StreamEntry(TimeSource.Monotonic.markNow(), r)
                     streams.remove(url)
@@ -307,6 +314,20 @@ internal class MovieLibrary(private val settings: AppSettings, private val scope
             }.also { it.invokeOnCompletion { streamsLoading.remove(url) } }
         }
         return lookup.await()
+    }
+
+    /** A page that only embeds a YouTube video gets that video's streams, so it plays like any other film. */
+    private suspend fun withYouTube(r: ResolvedMovieStream): ResolvedMovieStream {
+        val id = r.youtubeId ?: return r
+        if (r.streams.isNotEmpty()) return r
+        val found = try {
+            youtubeStreams(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        return if (found.isEmpty()) r else r.copy(streams = found)
     }
 
     /** The kept answer did not play (expired, or the server moved it): the next lookup goes to the site. */

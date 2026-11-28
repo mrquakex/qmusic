@@ -596,7 +596,7 @@ class VideosController(
     }
 
     /** Recently watched films, the person's own list, and the catalog pages and streams already loaded. */
-    internal val movies = MovieLibrary(settings, scope)
+    internal val movies = MovieLibrary(settings, scope) { ytId -> qualitiesOf(ytId).getOrDefault(emptyList()) }
 
     private val _movieQuery = MutableStateFlow("")
     val movieQuery: StateFlow<String> = _movieQuery.asStateFlow()

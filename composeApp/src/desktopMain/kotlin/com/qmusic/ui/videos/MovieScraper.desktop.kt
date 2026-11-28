@@ -305,7 +305,9 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
             captions += generic.captions
         }
         val expanded = expandHlsMaster(streams.distinctBy { it.videoUrl })
-        if (expanded.streams.isEmpty()) error("Bu sayfada doğrudan oynatılabilir video akışı bulunamadı")
+        // Nothing to play directly, but the page shows a YouTube video: the film library plays that one instead.
+        val youtubeId = if (expanded.streams.isEmpty()) MovieHtmlParser.extractYouTubeEmbedId(html) else null
+        if (expanded.streams.isEmpty() && youtubeId == null) error("Bu sayfada doğrudan oynatılabilir video akışı bulunamadı")
         ResolvedMovieStream(
             title = MovieHtmlParser.extractTitle(html),
             poster = MovieHtmlParser.extractPoster(html, finalUrl),
@@ -316,6 +318,7 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
             captions = captions.distinctBy { it.url },
             audioTracks = expanded.audioTracks,
             defaultAudioTrackId = expanded.defaultAudioTrackId,
+            youtubeId = youtubeId,
         )
     }
 }
