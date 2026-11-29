@@ -24,6 +24,8 @@ internal object FullHdSource {
     private val FULLHD_IMDB = Regex("""(?i)<span\b[^>]*\bclass\s*=\s*["']imdb["'][^>]*>\s*([0-9]+(?:[.,][0-9]+)?)""")
     private val FULLHD_GENRES = Regex("""(?is)<span\b[^>]*\bclass\s*=\s*["']ktt["'][^>]*>(.*?)</span>""")
     private val FULLHD_DUB = Regex("""(?is)<span\b[^>]*\bclass\s*=\s*["']trz[^"']*["'][^>]*>(.*?)</span>""")
+    private val FULLHD_POSTER_SET = Regex("""(?i)\bdata-srcset\s*=\s*["']([^"']+)["']""")
+    private val FULLHD_COVER = Regex("""["']thumbnailUrl["']\s*:\s*["'](https?://[^"']+/cover/[^"']+)["']""", RegexOption.IGNORE_CASE)
     private val FULLHD_POSTER = Regex("""(?i)\bdata-src\s*=\s*["'](https?://[^"']+)["']""")
     private val FULLHD_NEXT = Regex("""(?i)<a\b[^>]*\bclass\s*=\s*["']ileri["'][^>]*\bhref\s*=\s*["']([^"']+)["']""")
     private val FULLHD_GENRE_LINK = Regex("""(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']*/filmizle/[^"']+)["'][^>]*>(.*?)</a>""")
@@ -41,6 +43,19 @@ internal object FullHdSource {
 
     private fun plainText(raw: String): String =
         decodeEntities(STRIP_TAGS.replace(raw, " ")).replace(Regex("\\s+"), " ").trim()
+
+    /** The largest image explicitly advertised in the card's responsive image set. */
+    fun catalogPoster(block: String): String? {
+        val candidates = FULLHD_POSTER_SET.find(block)?.groupValues?.get(1)?.split(',').orEmpty()
+        return candidates.mapNotNull { entry ->
+            val parts = entry.trim().split(Regex("""\s+"""))
+            val url = parts.firstOrNull()?.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: return@mapNotNull null
+            val size = parts.getOrNull(1)?.dropLast(1)?.toFloatOrNull() ?: 1f
+            url to size
+        }.maxByOrNull { it.second }?.first ?: FULLHD_POSTER.find(block)?.groupValues?.get(1)
+    }
+
+    fun heroCover(html: String): String? = FULLHD_COVER.find(html)?.groupValues?.get(1)
 
     /** A FullHDFilmizlesene list (home, search, genre, year): its `<li class="film">` cards, next page and genres. */
     fun extractFullHdCatalogPage(
@@ -62,7 +77,7 @@ internal object FullHdSource {
             items += MovieCard(
                 title = title,
                 pageUrl = href,
-                poster = FULLHD_POSTER.find(block)?.groupValues?.get(1),
+                poster = catalogPoster(block),
                 subtitle = FULLHD_GENRES.find(block)?.groupValues?.get(1)?.let(::plainText)?.takeIf { it.isNotEmpty() },
                 year = FULLHD_YEAR.find(block)?.groupValues?.get(1),
                 rating = FULLHD_IMDB.find(block)?.groupValues?.get(1)?.replace(',', '.'),
@@ -208,9 +223,26 @@ internal suspend fun resolveFullHdStreamOrNull(
     fetch: ScraperFetcher,
 ): ResolvedMovieStream? {
     if (!FullHdSource.isFullHdPage(pageUrl, html)) return null
-    val players = FullHdSource.extractFullHdPlayers(html)
-    if (players.isEmpty()) return null
+    val allPlayers = FullHdSource.extractFullHdPlayers(html)
+    if (allPlayers.isEmpty()) return null
+    // A YouTube player on a film page is its trailer: it is kept apart, never taken for the film.
+    val trailerId = allPlayers.firstNotNullOfOrNull { (_, embed) -> extractYouTubeIdFromUrl(embed) }
+    val players = allPlayers.filter { (_, embed) -> extractYouTubeIdFromUrl(embed) == null }
     val origin = MovieHtmlParser.originOf(pageUrl)
+    fun trailerOnly(): ResolvedMovieStream {
+        val (title, synopsis, year) = FullHdSource.extractFullHdMeta(html)
+        return ResolvedMovieStream(
+            title = title ?: MovieHtmlParser.cleanMovieTitle(MovieHtmlParser.extractTitle(html)),
+            poster = MovieHtmlParser.extractPoster(html, pageUrl),
+            synopsis = synopsis ?: MovieHtmlParser.extractSynopsis(html),
+            year = year ?: MovieHtmlParser.extractYear(html),
+            rating = MovieHtmlParser.extractRating(html),
+            unavailable = true,
+            trailerId = trailerId,
+        )
+    }
+    // Only the trailer on the page: the film is not out yet. (Other sources are still asked for it by the library.)
+    if (players.isEmpty()) return if (trailerId != null) trailerOnly() else null
     val found = supervisorScope {
         players.take(3).map { (_, embed) ->
             async {

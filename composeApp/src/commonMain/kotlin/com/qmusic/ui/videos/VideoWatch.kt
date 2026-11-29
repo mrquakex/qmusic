@@ -577,6 +577,9 @@ private fun PlayerBox(w: WatchState, playback: VideoPlayback?, s: VideoStrings, 
 
         when {
             playback == null -> Overlay(s.desktopWatch)
+            // A film not in the cinemas yet: its page has only the trailer, which plays when the person asks for it.
+            w.streamUnavailable && playError == null && w.movieTrailerId != null ->
+                Overlay(s.extras().movieTrailerOnly, s.extras().movieWatchTrailer) { controller.playMovieTrailer() }
             w.streamError || playError != null ->
                 // The player's own reason in a few words, so a report tells whether the source or the app failed.
                 Overlay(

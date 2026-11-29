@@ -190,6 +190,12 @@ private suspend fun expandHlsMaster(streams: List<VideoQuality>): HlsExpansion {
     return HlsExpansion(r.streams, r.audioTracks, r.defaultAudioTrackId, r.placeholderOnly)
 }
 
+internal actual suspend fun fetchMovieHeroArtwork(card: MovieCard): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    if (!FullHdSource.isFullHdPage(card.pageUrl)) return@withContext null
+    val page = probeOrNull { scraperFetch(card.pageUrl, card.headers, MovieHtmlParser.originOf(card.pageUrl) + "/") } ?: return@withContext null
+    FullHdSource.heroCover(page.body)
+}
+
 actual suspend fun fetchMovieCatalog(
     source: MovieSource,
     query: String,
@@ -266,6 +272,15 @@ actual suspend fun fetchMovieCatalog(
                 catalogCache[target] = TimedEntry(now, diziFilmPage)
             }
             return@runCatching diziFilmPage
+        }
+
+        val diziLabPage = fetchDiziLabCatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
+        if (diziLabPage != null) {
+            if (diziLabPage.items.isNotEmpty()) {
+                if (catalogCache.size > 60) catalogCache.clear()
+                catalogCache[target] = TimedEntry(now, diziLabPage)
+            }
+            return@runCatching diziLabPage
         }
 
         val puhuPage = fetchPuhuCatalogOrNull(source, query, pageUrlOverride, customHeaders, scraperFetch)
@@ -398,6 +413,13 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
             streamCache[trimmed] = TimedEntry(now, df)
             df.activeEpisodeUrl?.let { epUrl -> streamCache[epUrl] = TimedEntry(now, df) }
             return@runCatching df
+        }
+
+        resolveDiziLabStreamOrNull(finalUrl, html, headers, scraperFetch)?.let { dl ->
+            if (streamCache.size > 100) streamCache.clear()
+            streamCache[trimmed] = TimedEntry(now, dl)
+            dl.activeEpisodeUrl?.let { epUrl -> streamCache[epUrl] = TimedEntry(now, dl) }
+            return@runCatching dl
         }
 
         resolvePuhuStreamOrNull(finalUrl, html, headers, scraperFetch)?.let { ph ->

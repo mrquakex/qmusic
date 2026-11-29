@@ -164,6 +164,12 @@ private suspend fun expandHlsMaster(streams: List<VideoQuality>): DesktopHlsExpa
     return DesktopHlsExpansion(r.streams, r.audioTracks, r.defaultAudioTrackId, r.placeholderOnly)
 }
 
+internal actual suspend fun fetchMovieHeroArtwork(card: MovieCard): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    if (!FullHdSource.isFullHdPage(card.pageUrl)) return@withContext null
+    val page = probeOrNull { desktopScraperFetch(card.pageUrl, card.headers, MovieHtmlParser.originOf(card.pageUrl) + "/") } ?: return@withContext null
+    FullHdSource.heroCover(page.body)
+}
+
 actual suspend fun fetchMovieCatalog(
     source: MovieSource,
     query: String,
@@ -212,6 +218,9 @@ actual suspend fun fetchMovieCatalog(
             return@runCatching it
         }
         fetchDiziFilmCatalogOrNull(source, query, pageUrlOverride, customHeaders, desktopScraperFetch)?.let {
+            return@runCatching it
+        }
+        fetchDiziLabCatalogOrNull(source, query, pageUrlOverride, customHeaders, desktopScraperFetch)?.let {
             return@runCatching it
         }
         fetchPuhuCatalogOrNull(source, query, pageUrlOverride, customHeaders, desktopScraperFetch)?.let {
@@ -276,6 +285,9 @@ actual suspend fun resolveExternalMovie(url: String, headers: Map<String, String
         }
         resolveDiziFilmStreamOrNull(finalUrl, html, headers, desktopScraperFetch)?.let { df ->
             return@runCatching df
+        }
+        resolveDiziLabStreamOrNull(finalUrl, html, headers, desktopScraperFetch)?.let { dl ->
+            return@runCatching dl
         }
         resolvePuhuStreamOrNull(finalUrl, html, headers, desktopScraperFetch)?.let { ph ->
             return@runCatching ph

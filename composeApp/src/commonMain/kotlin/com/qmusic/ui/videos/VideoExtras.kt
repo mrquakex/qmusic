@@ -263,6 +263,8 @@ internal val VideoExtraStrings.movieSearchHint: String get() = if (this == Video
 internal val VideoExtraStrings.movieNoSources: String get() = if (this == VideoExtraStrings.English) "No film sources added yet. Admins can add domains from Admin Panel › Settings › Film sources, or paste a direct link above." else "Henüz film kaynağı eklenmemiş. Yönetim ekibi Yönetici Paneli › Ayarlar › Film kaynakları bölümünden domain ekleyebilir ya da yukarıya direkt link yapıştırabilirsin."
 internal val VideoExtraStrings.movieNoResults: String get() = if (this == VideoExtraStrings.English) "No movies found on this source." else "Bu kaynakta film bulunamadı."
 internal val VideoExtraStrings.movieUnavailable: String get() = if (this == VideoExtraStrings.English) "This film is not available on this source right now." else "Bu film şu anda bu kaynakta yok."
+internal val VideoExtraStrings.movieTrailerOnly: String get() = if (this == VideoExtraStrings.English) "This film is not out yet: only its trailer is available." else "Bu film henüz vizyona girmedi, yalnızca fragmanı var."
+internal val VideoExtraStrings.movieWatchTrailer: String get() = if (this == VideoExtraStrings.English) "Watch the trailer" else "Fragmanı izle"
 internal val VideoExtraStrings.movieInvalidUrl: String get() = if (this == VideoExtraStrings.English) "Enter a valid https:// link." else "Geçerli bir https:// bağlantısı gir."
 
 /** The extra words that go with these strings' language. */

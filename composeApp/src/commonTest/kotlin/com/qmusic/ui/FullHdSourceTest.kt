@@ -54,6 +54,14 @@ class FullHdSourceTest {
     }
 
     @Test
+    fun selectsTheLargestAdvertisedPosterAndRealBackdrop() {
+        val block = """<img data-src="https://img.test/film/a.jpg" data-srcset="https://img.test/film/a.jpg 1x, https://img.test/film-lg/a.jpg 1.5x">"""
+        assertEquals("https://img.test/film-lg/a.jpg", FullHdSource.catalogPoster(block))
+        assertEquals("https://img.test/cover/izle/a.jpg", FullHdSource.heroCover("""{"thumbnailUrl":"https://img.test/cover/izle/a.jpg"}"""))
+        assertEquals(null, FullHdSource.heroCover("""{"thumbnailUrl":"https://img.test/poster/a.jpg"}"""))
+    }
+
+    @Test
     fun decodesThePlayersOfAFilmPage() {
         val html = """<script>var scx = {"atom":{"tt":"QXRvbQ==","sx":{"p":[],"t":["nUE0pUZ6Yl9lLKOcMUMcMP5ipzpiqatiqwS4AGLlMJD2ZQL="]},"order":1}};
 </script>"""
@@ -89,6 +97,53 @@ class FullHdSourceTest {
         assertEquals(1, captions.size)
         assertEquals("https://subs.test/a/1.vtt", captions[0].url)
         assertEquals("Türkçe", captions[0].label)
+    }
+
+    private fun fullHdPage(player: String) = """
+        <html><head><title>Jumanji: Büyük Kaçış HD Film izle (2026)</title></head><body>
+        <script>
+        var scx = {"atom":{"tt":"QXRvbQ==","sx":{"p":[],"t":["$player"]},"order":1}};
+        </script>
+        </body></html>
+    """.trimIndent()
+
+    @Test
+    fun aPageWhoseOnlyPlayerIsATrailerSaysTheFilmIsNotOutYet() = kotlinx.coroutines.test.runTest {
+        val r = assertNotNull(
+            com.qmusic.ui.videos.resolveFullHdStreamOrNull(
+                "https://www.fullhdfilmizlesene.now/film/jumanji-buyuk-kacis/",
+                fullHdPage("nUE0pUZ6Yl93q3phrJ91qUIvMF5wo20iMJ1vMJDiMzubLyMgZ1p4ZGt/p2x9LJWw"),
+                emptyMap(),
+            ) { _, _, _ -> null },
+        )
+        assertEquals("fhhbVm3W818", r.trailerId)
+        assertTrue(r.unavailable)
+        assertTrue(r.streams.isEmpty())
+    }
+
+    @Test
+    fun aRealPlayerThatDoesNotAnswerIsNotCalledAFilmNotOutYet() = kotlinx.coroutines.test.runTest {
+        val r = com.qmusic.ui.videos.resolveFullHdStreamOrNull(
+            "https://www.fullhdfilmizlesene.now/film/x/",
+            fullHdPage("nUE0pUZ6Yl9lLKOcMUMcMP5ipzpiqz9xY3LkrUWyLJjjZQNk"),
+            emptyMap(),
+        ) { _, _, _ -> null }
+        assertEquals(null, r)
+    }
+
+    @Test
+    fun theChannelsOwnSiteBeatsDizidadForTheSameSeries() {
+        val merged = mergeSameFilms(
+            listOf(
+                MovieCard(title = "Taşacak Bu Deniz", pageUrl = "https://www.dizidad.com/diziler/tasacak-bu-deniz-izle-full/", year = "2025", rating = "7.8", poster = "https://d.test/p.jpg"),
+                MovieCard(title = "Taşacak Bu Deniz", pageUrl = "https://www.trt1.com.tr/diziler/tasacak-bu-deniz"),
+            ),
+        )
+        assertEquals(1, merged.size)
+        assertEquals("https://www.trt1.com.tr/diziler/tasacak-bu-deniz", merged[0].pageUrl)
+        assertEquals("2025", merged[0].year)
+        assertEquals("7.8", merged[0].rating)
+        assertEquals("https://d.test/p.jpg", merged[0].poster)
     }
 
     @Test

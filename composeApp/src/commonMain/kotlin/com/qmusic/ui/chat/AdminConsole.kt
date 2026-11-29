@@ -228,6 +228,15 @@ val DEFAULT_MOVIE_SOURCES = listOf(
         order = 2,
     ),
     MovieSource(
+        id = "dizilab",
+        name = "Dizilab",
+        baseUrl = "https://dizilab.cc",
+        catalogPath = "/diziler/",
+        searchPath = "/?s={query}",
+        enabled = true,
+        order = 2,
+    ),
+    MovieSource(
         id = "puhutv",
         name = "puhutv",
         baseUrl = "https://puhutv.com",

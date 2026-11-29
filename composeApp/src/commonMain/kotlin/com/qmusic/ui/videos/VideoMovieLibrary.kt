@@ -335,6 +335,15 @@ internal class MovieLibrary(
     private fun ResolvedMovieStream.withPlayableHeaders(): ResolvedMovieStream =
         copy(streams = streams.map { it.copy(headers = MovieHtmlParser.playableHeaders(it.videoUrl, it.headers)) })
 
+    /** The streams of a film's YouTube trailer (played only when the person asks for it); empty when it cannot be had. */
+    suspend fun trailerStreams(id: String): List<VideoQuality> = try {
+        youtubeStreams(id)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        emptyList()
+    }
+
     /** A page that only embeds a YouTube video gets that video's streams, so it plays like any other film. */
     private suspend fun withYouTube(r: ResolvedMovieStream): ResolvedMovieStream {
         val id = r.youtubeId ?: return r
@@ -496,6 +505,7 @@ internal fun mergeSameFilms(cards: List<MovieCard>): List<MovieCard> {
     // One slot per film, in the order the cards came. A slot is "name | kind | year" (year "" while no card of it
     // knows one). A series and a film of the same name never meet: the kind comes from the site of the card.
     val slots = ArrayList<Pair<String, MovieCard>>()
+    val slotsByTitle = HashMap<String, MutableList<Int>>()
     fun join(kept: MovieCard, card: MovieCard) = kept.copy(
         poster = kept.poster ?: card.poster,
         rating = kept.rating ?: card.rating,
@@ -514,15 +524,32 @@ internal fun mergeSameFilms(cards: List<MovieCard>): List<MovieCard> {
         // Same name and kind: the same year joins; a card without a year joins whichever film of that name is there
         // (the first), and a card with a year joins a yearless one that came before it. Two known, different years
         // are two films (the 2003 and the 2019 "Gassal").
-        val at = slots.indexOfFirst { (k, c) ->
-            val kept = k.substringBefore('#')
-            if (kept != base) return@indexOfFirst false
-            val keptYear = c.year?.let { MERGE_YEAR.find(it)?.value }.orEmpty()
+        val at = slotsByTitle[base]?.firstOrNull { index ->
+            val keptYear = slots[index].second.year?.let { MERGE_YEAR.find(it)?.value }.orEmpty()
             year.isEmpty() || keptYear.isEmpty() || keptYear == year
+        } ?: -1
+        if (at < 0) {
+            slotsByTitle.getOrPut(base) { ArrayList() }.add(slots.size)
+            slots += (base + "#" + slots.size) to card
+        } else {
+            // The card that stays is the page that opens: a TV channel's own site (full episodes of its own) before
+            // any other; among equals the one that came first. What the other lacks (poster, year, rating) is filled in.
+            val kept = slots[at].second
+            slots[at] = slots[at].first to (if (sourceRank(card) < sourceRank(kept)) join(card, kept) else join(kept, card))
         }
-        if (at < 0) slots += (base + "#" + slots.size) to card else slots[at] = slots[at].first to join(slots[at].second, card)
     }
     return slots.map { it.second }
+}
+
+/** The sites of the TV channels themselves: what they hold are the channel's own full uploads. */
+private val CHANNEL_SITES = listOf(
+    "trt1.com.tr", "startv.com.tr", "showtv.com.tr", "kanald.com.tr", "atv.com.tr", "nowtv.com.tr", "tv8.com.tr", "puhutv.com",
+)
+
+/** 0 for a channel's own site, 1 for any other: the lower one's page is the one a merged card opens. */
+private fun sourceRank(card: MovieCard): Int {
+    val host = card.pageUrl.substringAfter("://").substringBefore('/').lowercase()
+    return if (CHANNEL_SITES.any { it in host }) 0 else 1
 }
 
 private val MERGE_YEAR = Regex("""(?:19|20)\d{2}""")
@@ -530,7 +557,7 @@ private val MERGE_YEAR = Regex("""(?:19|20)\d{2}""")
 /** Series sites and TV channels: their cards are series, whatever the name says. */
 private val SERIES_SITES = listOf(
     "showtv.com.tr", "startv.com.tr", "kanald.com.tr", "atv.com.tr", "nowtv.com.tr", "trt1.com.tr", "tv8.com.tr", "puhutv.com",
-    "dizidad.com", "diziyou", "dizimom", "dizimag", "dizibox", "dizilla",
+    "dizidad.com", "dizilab.cc", "diziyou", "dizimom", "dizimag", "dizibox", "dizilla",
 )
 
 internal fun isSeriesCard(card: MovieCard): Boolean {

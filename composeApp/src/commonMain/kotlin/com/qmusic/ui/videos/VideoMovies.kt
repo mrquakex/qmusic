@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -116,6 +117,7 @@ import com.qmusic.ui.theme.QMusicShapes
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -166,13 +168,13 @@ internal class MovieShelf(val key: String, val en: String, val tr: String, val h
 
 internal val MOVIE_SHELVES = listOf(
     MovieShelf(
-        "tv-series", "TURKISH SERIES ON TV", "KANALLARDA YERLİ DİZİLER",
+        "tv-series", "Series from TV channels", "Kanallardan diziler",
         listOf("showtv.com.tr", "startv.com.tr", "kanald.com.tr", "atv.com.tr", "nowtv.com.tr", "trt1.com.tr", "puhutv.com"),
     ),
-    MovieShelf("foreign-series", "FOREIGN SERIES", "YABANCI DİZİLER", listOf("dizifilmizle.to", "diziyou.net")),
-    MovieShelf("films", "MORE FILMS", "DAHA FAZLA FİLM", listOf("filmmodu.cc", "hdfilmcehennemi.vip", "fullhdfilmizlesene.now")),
-    MovieShelf("series-archive", "TURKISH SERIES ARCHIVE", "YERLİ DİZİ ARŞİVİ", listOf("dizidad.com")),
-    MovieShelf("shows", "SHOWS", "YARIŞMA VE PROGRAMLAR", listOf("tv8.com.tr")),
+    MovieShelf("foreign-series", "Series", "Diziler", listOf("dizifilmizle.to", "diziyou.net", "dizilab.cc")),
+    MovieShelf("films", "More films", "Daha fazla film", listOf("filmmodu.cc", "hdfilmcehennemi.vip", "fullhdfilmizlesene.now")),
+    MovieShelf("series-archive", "Series archive", "Dizi arşivi", listOf("dizidad.com")),
+    MovieShelf("shows", "Shows", "Yarışma ve programlar", listOf("tv8.com.tr")),
 )
 
 /**
@@ -204,6 +206,16 @@ private fun Modifier.revealOnce(key: String): Modifier {
         alpha = v
         translationY = (1f - v) * 28.dp.toPx()
     }
+}
+
+/** Finds the saved series episode even when Dizilab changes the decorative part of its URL. */
+internal fun savedMovieEpisode(episodes: List<MovieEpisode>, savedUrl: String?): MovieEpisode? {
+    if (savedUrl == null) return null
+    val episode = episodes.firstOrNull { ep ->
+        ep.pageUrl == savedUrl || (DiziLabSource.isPage(ep.pageUrl) && DiziLabSource.isPage(savedUrl) &&
+            DiziLabSource.episodeId(ep.pageUrl) != null && DiziLabSource.episodeId(ep.pageUrl) == DiziLabSource.episodeId(savedUrl))
+    } ?: return null
+    return episode.copy(pageUrl = savedUrl)
 }
 
 internal fun movieGridColumnCount(widthDp: Float): Int = when {
@@ -328,30 +340,40 @@ internal fun MoviesTab(
             val lists = arrayOfNulls<List<MovieCard>>(activeSources.size)
             var failed = 0
             var firstError: Throwable? = null
-            fun publish() {
-                val shown = lists.map { it.orEmpty() }
-                // Dealt in turn, the same film once, then the titles that match the words best first (the deal order
-                // stays among equals, so every source still shows near the top).
-                val merged = buildList {
-                    for (i in 0 until (shown.maxOfOrNull { it.size } ?: 0)) shown.forEach { l -> l.getOrNull(i)?.let(::add) }
-                }.distinctBy { it.pageUrl }.let(::mergeSameFilms).sortedBy { matchRank(it.title, query) ?: Int.MAX_VALUE }
-                cards = merged
-                mem.loadedKey = loadKey
-                if (merged.isNotEmpty()) loading = false
-            }
+            // Keep networking parallel, but merge immutable snapshots away from the UI thread. Results are
+            // consumed serially so an older snapshot can never overwrite a newer one.
             coroutineScope {
+                val answers = kotlinx.coroutines.channels.Channel<Pair<Int, Result<MovieCatalogPage>?>>(activeSources.size)
                 activeSources.forEachIndexed { i, source ->
                     launch {
-                        val result = withTimeoutOrNull(SEARCH_SOURCE_TIMEOUT_MS) { library.catalog(source, query, null) }
+                        answers.send(i to withTimeoutOrNull(SEARCH_SOURCE_TIMEOUT_MS) { library.catalog(source, query, null) })
+                    }
+                }
+                var received = 0
+                while (received < activeSources.size) {
+                    val batch = ArrayList<Pair<Int, Result<MovieCatalogPage>?>>()
+                    batch += answers.receive()
+                    while (true) batch += answers.tryReceive().getOrNull() ?: break
+                    for ((index, result) in batch) {
                         val items = result?.getOrNull()?.items
                         if (items == null) {
                             failed++
                             if (firstError == null) firstError = result?.exceptionOrNull()
                         }
-                        lists[i] = items.orEmpty()
-                        publish()
+                        lists[index] = items.orEmpty()
+                        received++
                     }
+                    val shown = lists.map { it.orEmpty() }
+                    val merged = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        buildList {
+                            for (i in 0 until (shown.maxOfOrNull { it.size } ?: 0)) shown.forEach { l -> l.getOrNull(i)?.let(::add) }
+                        }.distinctBy { it.pageUrl }.let(::mergeSameFilms).sortedBy { matchRank(it.title, query) ?: Int.MAX_VALUE }
+                    }
+                    cards = merged
+                    mem.loadedKey = loadKey
+                    if (merged.isNotEmpty()) loading = false
                 }
+                answers.close()
             }
             loading = false
             if (cards.isEmpty() && failed == activeSources.size) loadError = friendlyMovieError(firstError, english)
@@ -527,7 +549,6 @@ internal fun MoviesTab(
         submittedQuery = q
     }
     val searchFocus = remember { FocusRequester() }
-    var focusTick by remember { mutableStateOf(0) }
     LaunchedEffect(cinema, page) {
         if (!cinema || page == mem.appliedPage) return@LaunchedEffect
         val from = mem.appliedPage
@@ -544,8 +565,6 @@ internal fun MoviesTab(
                 if (mem.savedSearch.isNotBlank()) {
                     searchQuery = mem.savedSearch
                     submittedQuery = mem.savedSearch
-                } else {
-                    focusTick++
                 }
             }
             FilmPage.LIBRARY -> selectedGenreUrl = null
@@ -555,11 +574,6 @@ internal fun MoviesTab(
         if (mem.scrollToTop.value == mem.handledScrollToTop) return@LaunchedEffect
         mem.handledScrollToTop = mem.scrollToTop.value
         mem.list.animateScrollToItem(0)
-    }
-    LaunchedEffect(focusTick) {
-        if (focusTick == 0) return@LaunchedEffect
-        delay(150)
-        runCatching { searchFocus.requestFocus() }
     }
 
     // The first films of "continue watching" are looked up in the background once the home has settled, so their page
@@ -580,15 +594,25 @@ internal fun MoviesTab(
         mem.scrollKey = key
     }
 
+    var homeCategory by remember { mutableStateOf<Int?>(null) } // null: all, 0: films, 1: series
     val sidePad = if (tablet) 18.dp else 12.dp
     // Instant, local filter over what is already loaded while the user is typing (no network until they submit).
     val localQuery = searchQuery.trim().takeIf { it.isNotEmpty() && it != submittedQuery }
     val selectedGenreLabel = remember(genres, selectedGenreUrl) { genres.firstOrNull { it.second == selectedGenreUrl }?.first }
-    val gridCards = remember(cards, localQuery) {
-        if (localQuery != null) cards.filter { matchesQuery(it.title, localQuery) } else cards
-    }
+
     // Home page, Netflix style: a rotating showcase on top, then rows that slide sideways.
-    val heroPicks = remember(cards) { cards.filter { it.poster != null }.take(HERO_COUNT) }
+    val heroPicks = remember(cards) {
+        val recent = cards.filter { it.poster != null }
+        val rated = recent.sortedByDescending { it.rating?.replace(',', '.')?.toFloatOrNull() ?: 0f }
+        buildList<MovieCard> {
+            for (i in recent.indices) {
+                listOfNotNull(recent.getOrNull(i), rated.getOrNull(i)).forEach { candidate ->
+                    if (size < HERO_COUNT && none { movieTitleKey(it.title) == movieTitleKey(candidate.title) }) add(candidate)
+                }
+                if (size >= HERO_COUNT) break
+            }
+        }
+    }
     val topRated = remember(cards) {
         cards.mapNotNull { c -> c.rating?.replace(',', '.')?.toFloatOrNull()?.let { c to it } }
             .filter { it.second >= 7f }
@@ -628,11 +652,57 @@ internal fun MoviesTab(
                     }
                 }.awaitAll()
             }
-            val dealt = buildList {
-                for (i in 0 until (lists.maxOfOrNull { it.size } ?: 0)) lists.forEach { l -> l.getOrNull(i)?.let(::add) }
-            }.distinctBy { it.pageUrl }.let(::mergeSameFilms).take(ROW_SIZE)
+            val dealt = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                buildList {
+                    for (i in 0 until (lists.maxOfOrNull { it.size } ?: 0)) lists.forEach { l -> l.getOrNull(i)?.let(::add) }
+                }.distinctBy { it.pageUrl }.let(::mergeSameFilms).take(ROW_SIZE)
+            }
             if (dealt.isNotEmpty()) shelfRows = shelfRows + (shelf.key to dealt)
         }
+    }
+    var homeRows by remember { mutableStateOf<Map<String, List<MovieCard>>>(emptyMap()) }
+    LaunchedEffect(cinema, page, cards, topRated, shelfRows, genreRows, rowGenres) {
+        if (cinema && page != FilmPage.HOME) return@LaunchedEffect
+        val sourceCards = cards
+        val ratedCards = topRated
+        val sourceShelves = shelfRows
+        val sourceGenres = genreRows
+        val genreOrder = rowGenres
+        val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val titleKeys = HashMap<String, String>()
+            fun titleKey(card: MovieCard) = titleKeys.getOrPut(card.title) { movieTitleKey(card.title) }
+            var previous = emptyList<MovieCard>()
+            fun next(items: List<MovieCard>): List<MovieCard> {
+                val previousKeys = previous.map { it to titleKey(it) }
+                val kept = items.filter { card ->
+                    val name = titleKey(card)
+                    previousKeys.none { (old, oldKey) ->
+                        name.isNotEmpty() && name == oldKey &&
+                            (card.year.isNullOrBlank() || old.year.isNullOrBlank() || card.year == old.year) &&
+                            (movieKind(card) == null || movieKind(old) == null || movieKind(card) == movieKind(old))
+                    }
+                }
+                if (kept.isNotEmpty()) previous = kept
+                return kept
+            }
+            buildMap<String, List<MovieCard>> {
+                put("latest", next(sourceCards.take(ROW_SIZE)))
+                listOf("foreign-series", "tv-series", "films", "series-archive", "shows").forEach { put(it, next(sourceShelves[it].orEmpty())) }
+                put("top", next(ratedCards))
+                genreOrder.forEach { (_, url) -> put("genre:$url", next(sourceGenres[url].orEmpty())) }
+            }
+        }
+        homeRows = snapshot
+    }
+    val gridCards = remember(cards, localQuery, homeCategory, shelfRows, page, selectedGenreUrl) {
+        val source = if (page == FilmPage.HOME && selectedGenreUrl == null && localQuery == null) {
+            when (homeCategory) {
+                0 -> mergeSameFilms(cards.filter { movieKind(it) != true } + shelfRows["films"].orEmpty())
+                1 -> mergeSameFilms(listOf("tv-series", "foreign-series", "series-archive").flatMap { shelfRows[it].orEmpty() } + cards.filter { movieKind(it) == true })
+                else -> cards
+            }
+        } else cards
+        if (localQuery != null) source.filter { matchesQuery(it.title, localQuery) } else source
     }
     val countLabel = { n: Int, more: Boolean -> if (more) "$n+" else "$n" }
 
@@ -673,6 +743,9 @@ internal fun MoviesTab(
     val showSearchUi = !cinema || page == FilmPage.SEARCH
     val showHomeUi = !cinema || page == FilmPage.HOME
     val searchIdle = cinema && page == FilmPage.SEARCH && submittedQuery.isBlank() && localQuery == null && selectedGenreUrl == null
+    val idlePopular = remember(topRated, cards) {
+        (topRated + cards.filter { it.poster != null }).distinctBy { movieTitleKey(it.title) }.take(ROW_SIZE)
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(VideoColors.Background)) {
         // Colour from the film in the band: its poster, blurred, glows from the top of the page and fades into it; it
@@ -703,20 +776,23 @@ internal fun MoviesTab(
                 }
             }
         }
+        val homeHeroVisible = cinema && page == FilmPage.HOME && homeCategory == null &&
+            localQuery == null && submittedQuery.isBlank() && selectedGenreUrl == null &&
+            activeSources.isNotEmpty() && !loading && loadError == null && heroPicks.isNotEmpty()
         // Search results come three to a row on a phone, so a screen shows many of them; browsing keeps big posters.
         val cols = movieGridColumnCount(maxWidth.value).let { if (cinema && page == FilmPage.SEARCH) maxOf(it, 3) else it }
 
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = sidePad, end = sidePad, top = 6.dp, bottom = 104.dp),
+            contentPadding = PaddingValues(start = sidePad, end = sidePad, top = if (homeHeroVisible) 0.dp else 6.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // Heading: section title, current source summary and the direct-link button.
             // A slim top line: the page's name, then search and a menu (which source, open a link). The home has no
             // counts or source names on it.
             // The search page has no heading: its search box is the top of the page.
-            if (!(cinema && page == FilmPage.SEARCH)) item(key = "cinema-heading") {
+            if (!(cinema && page == FilmPage.SEARCH) && !homeHeroVisible) item(key = "cinema-heading") {
               Column(Modifier.revealOnce("heading")) {
                 if (cinema) {
                     // The app's written logo on top, as on the music, the messages and the other video pages, with the
@@ -788,10 +864,11 @@ internal fun MoviesTab(
                 if (movieHistory.isNotEmpty()) {
                     item(key = "lib-history") {
                         SavedMovieRow(
-                            caption = tr("CONTINUE WATCHING", "İZLEMEYE DEVAM ET"),
+                            caption = tr("Continue watching", "İzlemeye devam et"),
                             action = tr("Clear", "Temizle"),
                             onAction = { library.clearHistory() },
                             movies = movieHistory,
+                            english = english,
                             onOpen = { selectedCard = it.toCard() },
                             removeLabel = tr("Remove from history", "Geçmişten kaldır"),
                             onRemove = { library.forget(it.pageUrl) },
@@ -801,7 +878,7 @@ internal fun MoviesTab(
                 if (myList.isNotEmpty()) {
                     item(key = "lib-list-caption") {
                         SectionCaption(
-                            "${tr("MY LIST", "LİSTEM")} · ${myList.size}",
+                            "${tr("My list", "Listem")} · ${myList.size}",
                             modifier = Modifier.padding(top = 6.dp, start = 2.dp),
                         )
                     }
@@ -839,12 +916,39 @@ internal fun MoviesTab(
                     )
                 }
             } else {
+                val browsing = showHomeUi && homeCategory == null && localQuery == null && submittedQuery.isBlank() && selectedGenreUrl == null
+                if (browsing && !loading && loadError == null && heroPicks.isNotEmpty()) {
+                    item(key = "cinema-hero") {
+                        CinemaFeaturedBanner(
+                            cards = heroPicks,
+                            english = english,
+                            tablet = tablet,
+                            screenWidth = maxWidth,
+                            showHeader = cinema,
+                            onSearch = { mem.page.value = FilmPage.SEARCH },
+                            rotationEnabled = selectedCard == null,
+                            watchLabel = x.moviePlaySolo,
+                            isInList = { c -> myList.any { it.pageUrl == c.pageUrl } },
+                            onToggleList = { library.toggleFavorite(it) },
+                            onOpenDetails = { selectedCard = it },
+                            onWatch = { watch(it) },
+                            onFocus = { heroFocus = it },
+                        )
+                    }
+                }
+
                 // Search, genre pills and a one-line result status.
                 item(key = "cinema-search") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (cinema && page == FilmPage.SEARCH && !searchFocused) {
+                            Column(Modifier.padding(start = 4.dp, top = 6.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(tr("Search", "Ara"), color = VideoColors.Text, fontSize = if (tablet) 32.sp else 28.sp, fontWeight = FontWeight.Bold)
+                                if (searchIdle) Text(tr("Discover films and series.", "Film ve dizileri keşfet."), color = VideoColors.TextSecondary, fontSize = 14.sp)
+                            }
+                        }
                         if (showSearchUi) CinemaSearchBar(
                             query = searchQuery,
-                            hint = tr("Search films…", "Film ara…"),
+                            hint = tr("Search films or series…", "Film veya dizi ara…"),
                             pending = searchQuery.trim() != submittedQuery && searchQuery.isNotBlank(),
                             clearLabel = tr("Clear", "Temizle"),
                             searchLabel = tr("Search", "Ara"),
@@ -949,20 +1053,25 @@ internal fun MoviesTab(
                             }
                         }
 
-                        if (showHomeUi && genres.isNotEmpty()) {
+                        if (cinema && page == FilmPage.HOME) {
+                            var genresOpen by remember { mutableStateOf(false) }
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                item(key = "genre-all") {
-                                    CinemaPill(s.filterAll, selected = selectedGenreUrl == null && submittedQuery.isBlank()) {
-                                        selectedGenreUrl = null
-                                        clearSearch()
-                                    }
-                                }
-                                items(genres, key = { it.second }) { (label, url) ->
-                                    CinemaPill(label, selected = selectedGenreUrl == url) {
-                                        searchQuery = ""
-                                        if (submittedQuery.isNotEmpty()) controller.clearMovieSearch()
-                                        submittedQuery = ""
-                                        selectedGenreUrl = if (selectedGenreUrl == url) null else url
+                                item { CinemaPill(tr("All", "Tümü"), homeCategory == null && selectedGenreUrl == null) { homeCategory = null; selectedGenreUrl = null; kind = null } }
+                                item { CinemaPill(tr("Movies", "Film"), homeCategory == 0 && selectedGenreUrl == null) { homeCategory = 0; selectedGenreUrl = null; kind = null } }
+                                item { CinemaPill(tr("Series", "Dizi"), homeCategory == 1 && selectedGenreUrl == null) { homeCategory = 1; selectedGenreUrl = null; kind = null } }
+                                if (genres.isNotEmpty()) item {
+                                    Box {
+                                        CinemaPill(selectedGenreLabel ?: tr("Genres", "Türler"), selectedGenreUrl != null) { genresOpen = true }
+                                        DropdownMenu(expanded = genresOpen, onDismissRequest = { genresOpen = false }, modifier = Modifier.background(VideoColors.Surface)) {
+                                            DropdownMenuItem(text = { Text(tr("All genres", "Tüm türler"), color = VideoColors.Text) }, onClick = { genresOpen = false; homeCategory = null; selectedGenreUrl = null; kind = null })
+                                            genres.forEach { (label, url) ->
+                                                DropdownMenuItem(text = { Text(label, color = VideoColors.Text) }, onClick = {
+                                                    genresOpen = false; homeCategory = null; kind = null; searchQuery = ""
+                                                    if (submittedQuery.isNotEmpty()) controller.clearMovieSearch()
+                                                    submittedQuery = ""; selectedGenreUrl = url
+                                                })
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1015,29 +1124,32 @@ internal fun MoviesTab(
 
                 // Recently watched (with how far) and the person's own list: on the device, so they show even when the
                 // source is slow or down.
-                val browsing = showHomeUi && localQuery == null && submittedQuery.isBlank() && selectedGenreUrl == null
-                if (browsing && !loading && loadError == null && heroPicks.isNotEmpty()) {
-                    item(key = "cinema-hero") {
-                        CinemaFeaturedBanner(
-                            cards = heroPicks,
-                            english = english,
-                            tablet = tablet,
-                            watchLabel = x.moviePlaySolo,
-                            isInList = { c -> myList.any { it.pageUrl == c.pageUrl } },
-                            onToggleList = { library.toggleFavorite(it) },
-                            onOpenDetails = { selectedCard = it },
-                            onWatch = { watch(it) },
-                            onFocus = { heroFocus = it },
-                        )
-                    }
-                }
-                if (browsing && movieHistory.isNotEmpty()) {
+                val inProgress = movieHistory.filter { it.progress > 0f }
+                if (browsing && inProgress.isNotEmpty()) {
                     item(key = "movie-history") {
                         SavedMovieRow(
-                            caption = tr("CONTINUE WATCHING", "İZLEMEYE DEVAM ET"),
-                            action = tr("Clear", "Temizle"),
-                            onAction = { library.clearHistory() },
-                            movies = movieHistory,
+                            caption = tr("Continue watching", "İzlemeye devam et"),
+                            action = tr("See all", "Tümünü gör"),
+                            onAction = { mem.page.value = FilmPage.LIBRARY },
+                            movies = inProgress,
+                            english = english,
+                            continueStyle = true,
+                            tablet = tablet,
+                            onPlay = { saved ->
+                                val card = saved.toCard()
+                                val episodeUrl = saved.lastEpisodeUrl
+                                if (episodeUrl == null) {
+                                    watch(card)
+                                } else {
+                                    // The player resolves this exact saved episode while it opens.
+                                    library.recordWatched(card)
+                                    controller.openExternalUrl(
+                                        rawUrl = episodeUrl, title = card.title, sourceName = FILM_LABEL,
+                                        poster = card.poster, headers = card.headers,
+                                        context = MovieWatchContext(seriesUrl = card.pageUrl, seriesTitle = card.title, activeEpisodeUrl = episodeUrl),
+                                    )
+                                }
+                            },
                             onOpen = { selectedCard = it.toCard() },
                             removeLabel = tr("Remove from history", "Geçmişten kaldır"),
                             onRemove = { library.forget(it.pageUrl) },
@@ -1047,7 +1159,7 @@ internal fun MoviesTab(
                 if (browsing && myList.isNotEmpty()) {
                     item(key = "movie-my-list") {
                         SavedMovieRow(
-                            caption = tr("MY LIST", "LİSTEM"),
+                            caption = tr("My list", "Listem"),
                             action = null,
                             onAction = {},
                             movies = myList,
@@ -1067,25 +1179,46 @@ internal fun MoviesTab(
                     }
                     if (genres.isNotEmpty()) {
                         item(key = "idle-genres") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SectionCaption(tr("GENRES", "TÜRLER"), modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(genres, key = { "idle-g-${it.second}" }) { (label, url) ->
-                                        CinemaPill(label, selected = false) {
-                                            focusManager.clearFocus()
-                                            selectedGenreUrl = url
+                            var allGenres by remember { mutableStateOf(false) }
+                            val preferred = remember(genres) {
+                                val names = listOf("aksiyon", "dram", "komedi", "bilim kurgu", "aile", "korku")
+                                val ranked = genres.sortedBy { (label, _) ->
+                                    val position = names.indexOfFirst { foldTurkish(label).contains(it) }
+                                    if (position < 0) names.size else position
+                                }
+                                ranked.distinctBy { it.second }
+                            }
+                            val visibleGenres = if (allGenres) preferred else preferred.take(6)
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    ShelfTitle(tr("Browse genres", "Türlere göz at"), modifier = Modifier.weight(1f))
+                                    if (preferred.size > 6) Text(
+                                        if (allGenres) tr("Less", "Daha az") else tr("All", "Tümü"),
+                                        modifier = Modifier.clip(QMusicShapes.small).clickable { allGenres = !allGenres }.padding(8.dp),
+                                        color = VideoColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                visibleGenres.chunked(2).forEach { pair ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        pair.forEach { (label, url) ->
+                                            val poster = genreRows[url]?.firstOrNull { it.poster != null }?.poster
+                                                ?: cards.firstOrNull { card -> card.poster != null && card.subtitle?.let { foldTurkish(it).contains(foldTurkish(label)) } == true }?.poster
+                                            SearchGenreTile(label = label, poster = poster, modifier = Modifier.weight(1f)) {
+                                                focusManager.clearFocus()
+                                                selectedGenreUrl = url
+                                            }
                                         }
+                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                                     }
                                 }
                             }
                         }
                     }
-                    val popular = topRated.ifEmpty { cards.filter { it.poster != null }.take(ROW_SIZE) }
-                    if (popular.isNotEmpty()) {
+                    if (idlePopular.isNotEmpty()) {
                         item(key = "idle-popular") {
                             CinemaRow(
-                                caption = tr("POPULAR", "POPÜLER"),
-                                cards = popular,
+                                caption = tr("Popular titles", "Popüler yapımlar"),
+                                cards = idlePopular,
                                 tablet = tablet,
                                 watchTogetherLabel = x.watchTogether,
                                 seeAllLabel = null,
@@ -1145,6 +1278,7 @@ internal fun MoviesTab(
                             title = when {
                                 searching -> tr("Nothing for “$q”", "“$q” bulunamadı")
                                 selectedGenreLabel != null -> tr("No titles in $selectedGenreLabel", "$selectedGenreLabel türünde yapım yok")
+                                homeCategory == 1 -> tr("Series are loading", "Diziler yükleniyor")
                                 else -> x.movieNoResults
                             },
                             body = when {
@@ -1152,6 +1286,7 @@ internal fun MoviesTab(
                                     "Every source was searched. Check the spelling or try a shorter title.",
                                     "Bütün kaynaklarda arandı. Yazımı kontrol et ya da daha kısa bir ad dene.",
                                 )
+                                homeCategory == 1 -> tr("Series from available sources will appear here.", "Kullanılabilir kaynaklardaki diziler burada görünecek.")
                                 else -> tr("Try another genre.", "Başka bir tür dene.")
                             },
                             primaryLabel = when {
@@ -1178,10 +1313,10 @@ internal fun MoviesTab(
                                 }
                                 Unit
                             }
-                            item(key = "row-latest") {
+                            if (!homeRows["latest"].isNullOrEmpty()) item(key = "row-latest") {
                                 CinemaRow(
-                                    caption = tr("LATEST", "SON EKLENENLER"),
-                                    cards = cards.take(ROW_SIZE),
+                                    caption = tr("Recently added", "Son eklenenler"),
+                                    cards = homeRows["latest"].orEmpty(),
                                     tablet = tablet,
                                     watchTogetherLabel = x.watchTogether,
                                     seeAllLabel = null,
@@ -1192,24 +1327,31 @@ internal fun MoviesTab(
                                     inListOf = { it.pageUrl in listUrls },
                                 )
                             }
-                            if (topRated.size >= 4) {
-                                item(key = "row-top-rated") {
-                                    CinemaRow(
-                                        caption = tr("TOP RATED", "EN YÜKSEK PUAN"),
-                                        cards = topRated,
-                                        tablet = tablet,
-                                        watchTogetherLabel = x.watchTogether,
-                                        seeAllLabel = null,
-                                        onSeeAll = null,
-                                        onOpen = { selectedCard = it },
-                                        onWatchTogether = together,
-                                        progressOf = { progressOf[it.pageUrl] ?: 0f },
-                                        inListOf = { it.pageUrl in listUrls },
-                                    )
+                            val seriesChoice = (shelfRows["foreign-series"].orEmpty() + shelfRows["tv-series"].orEmpty()).firstOrNull { it.poster != null }
+                            val movieChoice = cards.firstOrNull { it.poster != null && movieKind(it) != true }
+                            if (seriesChoice != null || movieChoice != null) {
+                                item(key = "discover-collections") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        ShelfTitle(tr("What shall we watch?", "Bu akşam ne izlesek?"))
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            if (seriesChoice != null) DiscoveryCollection(
+                                                title = tr("Discover series", "Dizilere göz at"),
+                                                subtitle = tr("Find your next series", "Yeni bir dizi keşfet"),
+                                                poster = seriesChoice.poster,
+                                                modifier = Modifier.weight(1f),
+                                            ) { homeCategory = 1; selectedGenreUrl = null; kind = null; scope.launch { listState.animateScrollToItem(0) } }
+                                            if (movieChoice != null) DiscoveryCollection(
+                                                title = tr("Movie night", "Film gecesi"),
+                                                subtitle = tr("Explore films", "Filmleri keşfet"),
+                                                poster = movieChoice.poster,
+                                                modifier = Modifier.weight(1f),
+                                            ) { homeCategory = 0; selectedGenreUrl = null; kind = null; scope.launch { listState.animateScrollToItem(0) } }
+                                        }
+                                    }
                                 }
                             }
-                            MOVIE_SHELVES.forEach { shelf ->
-                                val list = shelfRows[shelf.key]
+                            listOf("foreign-series", "tv-series", "films", "series-archive", "shows").mapNotNull { key -> MOVIE_SHELVES.firstOrNull { it.key == key } }.forEach { shelf ->
+                                val list = homeRows[shelf.key]
                                 if (!list.isNullOrEmpty()) {
                                     item(key = "shelf-${shelf.key}") {
                                         CinemaRow(
@@ -1227,8 +1369,25 @@ internal fun MoviesTab(
                                     }
                                 }
                             }
+                            if (!homeRows["top"].isNullOrEmpty()) {
+                                item(key = "row-top-rated") {
+                                    CinemaRow(
+                                        caption = tr("Top rated", "En yüksek puanlılar"),
+                                        ranked = true,
+                                        cards = homeRows["top"].orEmpty(),
+                                        tablet = tablet,
+                                        watchTogetherLabel = x.watchTogether,
+                                        seeAllLabel = null,
+                                        onSeeAll = null,
+                                        onOpen = { selectedCard = it },
+                                        onWatchTogether = together,
+                                        progressOf = { progressOf[it.pageUrl] ?: 0f },
+                                        inListOf = { it.pageUrl in listUrls },
+                                    )
+                                }
+                            }
                             rowGenres.forEach { (label, url) ->
-                                val list = genreRows[url]
+                                val list = homeRows["genre:$url"]
                                 if (!list.isNullOrEmpty()) {
                                     item(key = "row-genre-$url") {
                                         CinemaRow(
@@ -1331,7 +1490,7 @@ internal fun MoviesTab(
                             }
                         }
 
-                        if (nextPageUrl != null && localQuery == null) {
+                        if (nextPageUrl != null && localQuery == null && homeCategory != 1) {
                             item(key = "movies-load-more") {
                                 Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                                     if (loadingMore) {
@@ -1461,11 +1620,12 @@ internal fun MoviesTab(
 
     selectedCard?.let { card ->
         // "More like this": the genre rows this film is in first, then the open genre, then the best rated, then the rest.
-        val similar = remember(card.pageUrl, genreRows, cards, topRated) {
-            val sameGenre = genreRows.values.filter { l -> l.any { it.pageUrl == card.pageUrl } }.flatten()
-            val pool = sameGenre + (if (selectedGenreUrl != null) cards else emptyList()) + topRated + cards
-            val list = pool.filter { it.pageUrl != card.pageUrl }.distinctBy { it.pageUrl }.take(SIMILAR_COUNT)
-            list to (sameGenre.size > 1 || selectedGenreUrl != null)
+        val similar = remember(card.pageUrl, genreRows, cards, selectedGenreUrl) {
+            val key = movieTitleKey(card.title)
+            val sameGenre = genreRows.values.filter { row -> row.any { movieTitleKey(it.title) == key } }.flatten()
+            val pool = sameGenre + (if (selectedGenreUrl != null) cards else emptyList())
+            val list = mergeSameFilms(pool).filter { movieTitleKey(it.title) != key }.take(SIMILAR_COUNT)
+            list to true
         }
         MovieDetailSheet(
             card = card,
@@ -1481,6 +1641,7 @@ internal fun MoviesTab(
             onResolved = { controller.warmUpFilm(card.pageUrl, it) },
             inList = myList.any { it.pageUrl == card.pageUrl },
             watchedFraction = progressOf[card.pageUrl] ?: 0f,
+            resumeEpisodeUrl = movieHistory.firstOrNull { it.pageUrl == card.pageUrl }?.lastEpisodeUrl,
             onToggleList = { library.toggleFavorite(card) },
             onRestart = { epUrl ->
                 controller.forgetResume(externalVideoId(card.pageUrl))
@@ -1540,6 +1701,7 @@ private fun MovieDetailSheet(
     inList: Boolean,
     /** How much of it was watched (0-1), shown as a line under Watch. */
     watchedFraction: Float = 0f,
+    resumeEpisodeUrl: String? = null,
     onToggleList: () -> Unit,
     onRestart: (String?) -> Unit,
 ) {
@@ -1561,12 +1723,15 @@ private fun MovieDetailSheet(
                 if (it.episodes.isNotEmpty()) {
                     val grouped = it.episodes.groupBy { ep -> ep.season }
                     seasonEpisodes = grouped
-                    selectedSeason = it.seasons.firstOrNull() ?: grouped.keys.minOrNull()
+                    val previous = savedMovieEpisode(it.episodes, resumeEpisodeUrl)
+                    selectedSeason = previous?.season ?: it.seasons.firstOrNull() ?: grouped.keys.minOrNull()
                 } else if (it.seasons.isNotEmpty()) {
                     selectedSeason = it.seasons.first()
                 }
                 if (it.streams.isEmpty()) {
-                    resolveErr = if (it.unavailable) {
+                    resolveErr = if (it.trailerId != null) {
+                        tr("This film is not out yet: only its trailer is available.", "Bu film henüz vizyona girmedi, yalnızca fragmanı var.")
+                    } else if (it.unavailable) {
                         tr("This film is not available on this source right now.", "Bu film şu anda bu kaynakta yok.")
                     } else {
                         tr("No playable video was found on this page.", "Bu sayfada oynatılabilir video bulunamadı.")
@@ -1584,9 +1749,13 @@ private fun MovieDetailSheet(
     }
     val positions by VideoResume.positions.collectAsState()
     val r = resolved
-    val resumeMs = (r?.activeEpisodeUrl?.let { positions[externalVideoId(it)] } ?: positions[externalVideoId(card.pageUrl)]) ?: 0L
+    val resumeEpisode = savedMovieEpisode(r?.episodes.orEmpty(), resumeEpisodeUrl)
+    val resumeMs = (resumeEpisodeUrl?.let { positions[externalVideoId(it)] }
+        ?: r?.activeEpisodeUrl?.let { positions[externalVideoId(it)] } ?: positions[externalVideoId(card.pageUrl)]) ?: 0L
     val title = MovieHtmlParser.cleanMovieTitle(r?.title?.takeIf { it.isNotBlank() } ?: card.title) ?: card.title
     val poster = card.poster ?: r?.poster
+    var detailCover by remember(card.pageUrl) { mutableStateOf<String?>(null) }
+    LaunchedEffect(card.pageUrl) { detailCover = fetchMovieHeroArtwork(card) }
     val rating = card.rating ?: r?.rating
     val year = card.year ?: r?.year
     val synopsis = r?.synopsis?.takeIf { it.isNotBlank() }
@@ -1618,16 +1787,16 @@ private fun MovieDetailSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(220.dp)
+                        .height(180.dp)
                         .background(VideoColors.Surface),
                 ) {
                     if (poster != null) {
                         AsyncImage(
-                            model = poster,
+                            model = detailCover ?: poster,
                             contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            alpha = 0.55f,
-                            modifier = Modifier.fillMaxSize().blur(36.dp),
+                            contentScale = if (detailCover != null) ContentScale.Fit else ContentScale.Crop,
+                            alpha = if (detailCover != null) 0.8f else 0.45f,
+                            modifier = if (detailCover != null) Modifier.fillMaxSize() else Modifier.fillMaxSize().blur(36.dp),
                         )
                     }
                     Box(
@@ -1652,7 +1821,7 @@ private fun MovieDetailSheet(
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 96.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 58.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalAlignment = Alignment.Bottom,
                 ) {
@@ -1740,40 +1909,6 @@ private fun MovieDetailSheet(
                     )
                 }
 
-                // Synopsis (tap to expand); shimmer lines while it is still being fetched.
-                when {
-                    synopsis != null -> {
-                        var expanded by remember(card.pageUrl) { mutableStateOf(false) }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(QMusicShapes.small)
-                                .clickable { expanded = !expanded }
-                                .animateContentSize(tween(Motion.MEDIUM, easing = Motion.Emphasized)),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            SectionCaption(tr("SYNOPSIS", "ÖZET"))
-                            Text(
-                                synopsis,
-                                color = VideoColors.Text.copy(alpha = 0.82f),
-                                fontSize = 14.sp,
-                                lineHeight = 21.sp,
-                                maxLines = if (expanded) Int.MAX_VALUE else 4,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (!expanded && synopsis.length > 180) {
-                                Text(tr("More", "Devamı"), color = VideoColors.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                    resolving -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SectionCaption(tr("SYNOPSIS", "ÖZET"))
-                        listOf(1f, 0.92f, 0.6f).forEach { w ->
-                            Box(Modifier.fillMaxWidth(w).height(11.dp).clip(RoundedCornerShape(4.dp)).cinemaShimmer())
-                        }
-                    }
-                }
-
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 2.dp)) {
                     CinemaButton(
                         label = if (resumeMs > 0L) tr("Resume · ${clock(resumeMs)}", "Devam et · ${clock(resumeMs)}") else watchLabel,
@@ -1781,7 +1916,7 @@ private fun MovieDetailSheet(
                         primary = true,
                         height = 52.dp,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { onWatch(r, seasonEpisodes) }
+                    ) { if (resumeEpisode != null) onWatchEpisode(resumeEpisode, r, seasonEpisodes) else onWatch(r, seasonEpisodes) }
                     // Under Watch: a moving line while the film is being prepared, then how much of it was watched.
                     when {
                         resolving -> LinearProgressIndicator(
@@ -1806,8 +1941,8 @@ private fun MovieDetailSheet(
                                 .fillMaxWidth()
                                 .clip(QMusicShapes.small)
                                 .clickable {
-                                    onRestart(r?.activeEpisodeUrl)
-                                    onWatch(r, seasonEpisodes)
+                                    onRestart(resumeEpisodeUrl ?: r?.activeEpisodeUrl)
+                                    if (resumeEpisode != null) onWatchEpisode(resumeEpisode, r, seasonEpisodes) else onWatch(r, seasonEpisodes)
                                 }
                                 .padding(vertical = 8.dp),
                         )
@@ -1868,46 +2003,83 @@ private fun MovieDetailSheet(
                                 CircularProgressIndicator(color = Ink, strokeWidth = 1.6.dp, modifier = Modifier.size(16.dp))
                                 Text(tr("Loading episodes…", "Bölümler yükleniyor…"), color = VideoColors.TextSecondary, fontSize = 12.sp)
                             }
-                            activeEpisodes.isNotEmpty() -> LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(activeEpisodes, key = { "ep-${it.pageUrl}" }) { ep ->
-                                    val epShape = QMusicShapes.medium
-                                    val isCurrent = r?.activeEpisodeUrl == ep.pageUrl
-                                    Column(
-                                        modifier = Modifier
-                                            .width(156.dp)
-                                            .pressScale(0.97f)
-                                            .clip(epShape)
-                                            .background(VideoColors.Surface)
-                                            .border(0.5.dp, if (isCurrent) BorderHover else BorderSubtle, epShape)
-                                            .clickable { onWatchEpisode(ep, r, seasonEpisodes) }
-                                            .padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text(
-                                                tr("Ep ${ep.episode}", "${ep.episode}. Bölüm"),
-                                                color = VideoColors.Text,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                            )
-                                            ep.runtime?.let { rt ->
-                                                Text(rt, color = VideoColors.TextSecondary, fontSize = 11.sp, maxLines = 1)
+                            activeEpisodes.isNotEmpty() -> {
+                                var showAllEpisodes by remember(card.pageUrl, activeSeason) { mutableStateOf(false) }
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    (if (showAllEpisodes) activeEpisodes else {
+                                        val current = activeEpisodes.firstOrNull { it.season == resumeEpisode?.season && it.episode == resumeEpisode?.episode }
+                                        if (current != null && current !in activeEpisodes.take(8)) activeEpisodes.take(7) + current else activeEpisodes.take(8)
+                                    }).forEach { ep ->
+                                        val isCurrent = ep.season == resumeEpisode?.season && ep.episode == resumeEpisode?.episode
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().clip(QMusicShapes.medium)
+                                                .background(VideoColors.Surface)
+                                                .border(0.5.dp, if (isCurrent) BorderHover else BorderSubtle, QMusicShapes.medium)
+                                                .clickable { onWatchEpisode(ep, r, seasonEpisodes) }.padding(10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (ep.poster != null) {
+                                                Box(Modifier.width(90.dp).aspectRatio(16f / 9f).clip(QMusicShapes.small).background(VideoColors.Chip)) {
+                                                    FadeInPoster(url = ep.poster, contentDescription = null, iconSize = 18.dp)
+                                                }
+                                            } else {
+                                                Box(Modifier.size(40.dp).clip(QMusicShapes.small).background(VideoColors.Chip), contentAlignment = Alignment.Center) {
+                                                    Text("${ep.episode}", color = VideoColors.Text, fontWeight = FontWeight.Bold)
+                                                }
                                             }
-                                            Spacer(Modifier.weight(1f))
-                                            Icon(QMusicIcons.Play, null, tint = VideoColors.Text, modifier = Modifier.size(14.dp))
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                Text(tr("Episode ${ep.episode}", "${ep.episode}. Bölüm"), color = VideoColors.Text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                if (ep.title.isNotBlank()) Text(ep.title, color = VideoColors.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                                                val info = listOfNotNull(ep.runtime, if (isCurrent) tr("Continue watching", "İzlemeye devam et") else null).joinToString(" · ")
+                                                if (info.isNotEmpty()) Text(info, color = VideoColors.TextSecondary, fontSize = 11.sp)
+                                            }
+                                            Icon(QMusicIcons.Play, tr("Play", "İzle"), tint = VideoColors.Text, modifier = Modifier.size(20.dp))
                                         }
+                                    }
+                                    if (activeEpisodes.size > 8) {
                                         Text(
-                                            ep.title,
-                                            color = VideoColors.TextSecondary,
-                                            fontSize = 12.sp,
-                                            lineHeight = 16.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
+                                            if (showAllEpisodes) tr("Show less", "Daha az göster") else tr("Show all ${activeEpisodes.size} episodes", "${activeEpisodes.size} bölümün tümünü göster"),
+                                            modifier = Modifier.clip(QMusicShapes.small).clickable { showAllEpisodes = !showAllEpisodes }.padding(vertical = 8.dp),
+                                            color = VideoColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
                                         )
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Synopsis (tap to expand); shimmer lines while it is still being fetched.
+                when {
+                    synopsis != null -> {
+                        var expanded by remember(card.pageUrl) { mutableStateOf(false) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(QMusicShapes.small)
+                                .clickable { expanded = !expanded }
+                                .animateContentSize(tween(Motion.MEDIUM, easing = Motion.Emphasized)),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SectionCaption(tr("SYNOPSIS", "ÖZET"))
+                            Text(
+                                synopsis,
+                                color = VideoColors.Text.copy(alpha = 0.82f),
+                                fontSize = 14.sp,
+                                lineHeight = 21.sp,
+                                maxLines = if (expanded) Int.MAX_VALUE else 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!expanded && synopsis.length > 180) {
+                                Text(tr("More", "Devamı"), color = VideoColors.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    resolving -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionCaption(tr("SYNOPSIS", "ÖZET"))
+                        listOf(1f, 0.92f, 0.6f).forEach { w ->
+                            Box(Modifier.fillMaxWidth(w).height(11.dp).clip(RoundedCornerShape(4.dp)).cinemaShimmer())
                         }
                     }
                 }
@@ -2370,148 +2542,108 @@ private fun FadeInPoster(url: String?, contentDescription: String?, iconSize: Dp
 // ------------------------------------------------------------------ hero, tiles, skeleton
 
 /**
- * Home showcase: big posters side by side, whole (not cropped), the one in the middle larger and bright; under it its
- * title, rating and My list / Watch / Details. It moves on by itself every few seconds; a swipe, a dot or a tap on a
- * side poster chooses another.
+ * Large rotating showcase with the poster, film information and quick actions.
  */
 @OptIn(ExperimentalFoundationApi::class)
-/**
- * The top of the film home: a low, wide band that turns by itself through a few films. Behind it the poster, blurred
- * and darkened; on it the poster small, the name, year and rating, Watch and My list. A tap opens the film's page.
- */
 @Composable
 private fun CinemaFeaturedBanner(
     cards: List<MovieCard>,
     english: Boolean,
     tablet: Boolean,
+    screenWidth: Dp,
+    showHeader: Boolean,
+    onSearch: () -> Unit,
+    rotationEnabled: Boolean,
     watchLabel: String,
     isInList: (MovieCard) -> Boolean,
     onToggleList: (MovieCard) -> Unit,
     onOpenDetails: (MovieCard) -> Unit,
     onWatch: (MovieCard) -> Unit,
-    /** Which film the band shows now: the page behind takes its colours from that poster. */
     onFocus: (MovieCard) -> Unit = {},
 ) {
     fun tr(en: String, tr: String) = if (english) en else tr
     val state = rememberLazyListState()
-    val current by remember { derivedStateOf { state.firstVisibleItemIndex + if (state.firstVisibleItemScrollOffset > 0) 1 else 0 } }
+    val current by remember { derivedStateOf { (state.firstVisibleItemIndex + if (state.firstVisibleItemScrollOffset > 0) 1 else 0).coerceIn(0, cards.lastIndex) } }
     LaunchedEffect(cards, current) { cards.getOrNull(current)?.let(onFocus) }
-    LaunchedEffect(cards, current) {
-        if (cards.size < 2) return@LaunchedEffect
-        delay(HERO_ROTATE_MS)
-        if (!state.isScrollInProgress) state.animateScrollToItem((current + 1) % cards.size)
+    LaunchedEffect(cards, current, rotationEnabled) {
+        if (cards.size < 2 || !rotationEnabled || coroutineContext[androidx.compose.ui.MotionDurationScale]?.scaleFactor == 0f) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow { state.isScrollInProgress }.collectLatest { scrolling ->
+            if (!scrolling) {
+                delay(HERO_ROTATE_MS)
+                state.animateScrollToItem((current + 1) % cards.size)
+            }
+        }
     }
-    val height = if (tablet) 230.dp else 190.dp
-    val shape = QMusicShapes.large
-    // The poster behind the band drifts in a slow, endless zoom, so the band is never still.
-    val zoom by rememberInfiniteTransition(label = "heroZoom").animateFloat(
-        initialValue = 1f,
-        targetValue = 1.16f,
-        animationSpec = infiniteRepeatable(tween(16_000, easing = LinearEasing), androidx.compose.animation.core.RepeatMode.Reverse),
-        label = "heroZoomValue",
-    )
-    Column(modifier = Modifier.revealOnce("hero"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = Modifier.revealOnce("hero"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LazyRow(
             state = state,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
             flingBehavior = rememberSnapFlingBehavior(state),
-            modifier = Modifier.fillMaxWidth(),
+            // A required-width child is already centered in the padded list; do not shift it a second time.
+            modifier = Modifier.requiredWidth(screenWidth),
         ) {
             itemsIndexed(cards, key = { _, c -> "feat-${c.pageUrl}" }) { _, c ->
+                var cover by remember(c.pageUrl) { mutableStateOf<String?>(null) }
+                LaunchedEffect(c.pageUrl) { cover = fetchMovieHeroArtwork(c) }
                 Box(
-                    modifier = Modifier
-                        .fillParentMaxWidth()
-                        .height(height)
-                        .pressScale(0.98f)
-                        .clip(shape)
-                        .background(VideoColors.Surface)
-                        .clickable { onOpenDetails(c) },
+                    modifier = Modifier.fillParentMaxWidth().aspectRatio(if (tablet) 1.5f else 0.90f)
+                        .background(Color.Black).clickable { onOpenDetails(c) },
                 ) {
-                    AsyncImage(
-                        model = c.poster,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.matchParentSize().blur(28.dp).graphicsLayer { alpha = 0.55f; scaleX = zoom; scaleY = zoom },
-                    )
-                    Box(
-                        Modifier.matchParentSize().background(
-                            Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.85f))),
-                        ),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxSize().padding(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxHeight()
-                                .aspectRatio(2f / 3f)
-                                .clip(QMusicShapes.medium)
-                                .background(VideoColors.Chip),
+                    // Fill the showcase from the top edge; landscape backdrops crop at the sides rather than letterbox.
+                    Crossfade(targetState = cover ?: c.poster, animationSpec = tween(Motion.MEDIUM), label = "showcase-art") { art ->
+                        AsyncImage(model = art, contentDescription = c.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    }
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.58f),
+                        0.22f to Color.Transparent,
+                        0.44f to Color.Transparent,
+                        0.72f to Color.Black.copy(alpha = 0.72f),
+                        1f to Color.Black,
+                    )))
+                    if (showHeader) {
+                        Row(
+                            Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = if (tablet) 24.dp else 16.dp, vertical = 6.dp).height(44.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            FadeInPoster(url = c.poster, contentDescription = c.title, iconSize = 28.dp)
-                        }
-                        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    MovieHtmlParser.cleanMovieTitle(c.title) ?: c.title,
-                                    color = Color.White,
-                                    fontSize = if (tablet) 20.sp else 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    lineHeight = if (tablet) 24.sp else 22.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                val meta = listOfNotNull(c.year, c.rating?.let { "IMDb $it" }).joinToString("  ·  ")
-                                if (meta.isNotEmpty()) Text(meta, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, maxLines = 1)
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                com.qmusic.ui.theme.NuveloWordmark(letterHeight = if (tablet) 20.dp else 18.dp, color = Color.White)
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Row(
-                                    modifier = Modifier
-                                        .pressScale(0.92f)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(Color.White)
-                                        .clickable { onWatch(c) }
-                                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(QMusicIcons.Play, null, tint = Color.Black, modifier = Modifier.size(14.dp))
-                                    Text(watchLabel, color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                }
-                                val inList = isInList(c)
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.14f))
-                                        .clickable { onToggleList(c) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        if (inList) QMusicIcons.Check else QMusicIcons.Add,
-                                        if (inList) tr("In my list", "Listende") else tr("My list", "Listem"),
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
+                            Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onSearch), contentAlignment = Alignment.Center) {
+                                Icon(QMusicIcons.Search, tr("Search", "Ara"), tint = Color.White, modifier = Modifier.size(22.dp))
                             }
                         }
                     }
-                }
-            }
-        }
-        if (cards.size > 1) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                cards.indices.forEach { i ->
-                    Box(
-                        Modifier
-                            .padding(horizontal = 3.dp)
-                            .size(width = if (i == current) 14.dp else 5.dp, height = 5.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(if (i == current) VideoColors.Text else VideoColors.TextSecondary.copy(alpha = 0.4f)),
-                    )
+                    Column(
+                        Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = if (tablet) 28.dp else 20.dp, vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(MovieHtmlParser.cleanMovieTitle(c.title) ?: c.title, color = Color.White,
+                            fontSize = if (tablet) 34.sp else 29.sp, fontWeight = FontWeight.Bold,
+                            lineHeight = if (tablet) 38.sp else 33.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        val meta = listOfNotNull(c.year, c.subtitle?.takeIf { it.isNotBlank() }, c.rating?.let { "IMDb $it" }).joinToString("  ·  ")
+                        if (meta.isNotEmpty()) Text(meta, color = Color.White.copy(alpha = 0.78f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(50)).background(Color.White).clickable { onWatch(c) },
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(QMusicIcons.Play, null, tint = Color.Black, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(watchLabel, color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                            val inList = isInList(c)
+                            Row(
+                                modifier = Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(50))
+                                    .border(1.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.26f)).clickable { onToggleList(c) },
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(if (inList) QMusicIcons.Check else QMusicIcons.Add, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (inList) tr("In my list", "Listemde") else tr("My list", "Listem"), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2545,6 +2677,44 @@ private fun TopIconButton(icon: ImageVector, label: String, onClick: () -> Unit)
     }
 }
 
+/** A genre links to its real source page; artwork is optional when the catalog has none yet. */
+@Composable
+private fun SearchGenreTile(label: String, poster: String?, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier.height(76.dp).clip(QMusicShapes.medium).background(VideoColors.Surface)
+            .border(0.5.dp, BorderSubtle, QMusicShapes.medium).clickable(onClick = onClick),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (poster != null) {
+            AsyncImage(model = poster, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.88f), Color.Black.copy(alpha = 0.28f)))))
+        }
+        Text(label, modifier = Modifier.padding(horizontal = 14.dp), color = if (poster != null) Color.White else VideoColors.Text,
+            fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun DiscoveryCollection(title: String, subtitle: String, poster: String?, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier.height(132.dp).clip(QMusicShapes.medium).background(VideoColors.Surface)
+            .clickable(onClick = onClick),
+    ) {
+        if (poster != null) AsyncImage(model = poster, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.15f), Color.Black.copy(alpha = 0.9f)))))
+        Column(Modifier.align(Alignment.BottomStart).padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun ShelfTitle(text: String, modifier: Modifier = Modifier) {
+    Text(text, modifier = modifier, color = VideoColors.Text, fontSize = 18.sp,
+        fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
 /** One home row: a caption (with "See all" for a genre) and posters that slide sideways. */
 @Composable
 private fun CinemaRow(
@@ -2558,10 +2728,11 @@ private fun CinemaRow(
     onWatchTogether: (MovieCard) -> Unit,
     progressOf: (MovieCard) -> Float = { 0f },
     inListOf: (MovieCard) -> Boolean = { false },
+    ranked: Boolean = false,
 ) {
     Column(modifier = Modifier.revealOnce("row-$caption"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            SectionCaption(caption, modifier = Modifier.weight(1f))
+            ShelfTitle(caption, modifier = Modifier.weight(1f))
             if (seeAllLabel != null && onSeeAll != null) {
                 Text(
                     seeAllLabel,
@@ -2576,16 +2747,26 @@ private fun CinemaRow(
             }
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(cards, key = { it.pageUrl }) { card ->
-                MoviePosterTile(
-                    card = card,
-                    watchTogetherLabel = watchTogetherLabel,
-                    onOpenDetails = { onOpen(card) },
-                    onWatchTogether = { onWatchTogether(card) },
-                    progress = progressOf(card),
-                    inList = inListOf(card),
-                    modifier = Modifier.width(if (tablet) 128.dp else 100.dp),
-                )
+            itemsIndexed(cards, key = { _, card -> card.pageUrl }) { index, card ->
+                Box {
+                    MoviePosterTile(
+                        card = card,
+                        watchTogetherLabel = watchTogetherLabel,
+                        onOpenDetails = { onOpen(card) },
+                        onWatchTogether = { onWatchTogether(card) },
+                        progress = progressOf(card),
+                        inList = inListOf(card),
+                        modifier = Modifier.width(if (tablet) 150.dp else 118.dp),
+                    )
+                    if (ranked) {
+                        Text(
+                            "${index + 1}",
+                            modifier = Modifier.align(Alignment.BottomStart).padding(start = 4.dp, bottom = 22.dp),
+                            color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Black,
+                            style = TextStyle(shadow = androidx.compose.ui.graphics.Shadow(color = Color.Black, blurRadius = 8f)),
+                        )
+                    }
+                }
             }
         }
     }
@@ -2702,13 +2883,17 @@ private fun SavedMovieRow(
     action: String?,
     onAction: () -> Unit,
     movies: List<SavedMovie>,
+    english: Boolean = false,
+    continueStyle: Boolean = false,
+    tablet: Boolean = false,
+    onPlay: ((SavedMovie) -> Unit)? = null,
     onOpen: (SavedMovie) -> Unit,
     removeLabel: String,
     onRemove: (SavedMovie) -> Unit,
 ) {
     Column(modifier = Modifier.revealOnce("saved-$caption"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            SectionCaption(caption, modifier = Modifier.weight(1f))
+            ShelfTitle(caption, modifier = Modifier.weight(1f))
             if (action != null) {
                 Text(
                     action,
@@ -2744,10 +2929,10 @@ private fun SavedMovieRow(
                 }
                 Column(
                     modifier = Modifier
-                        .width(100.dp)
+                        .width(if (continueStyle) { if (tablet) 150.dp else 118.dp } else if (movie.progress > 0f) 140.dp else 110.dp)
                         .pressScale(0.97f)
                         .clip(shape)
-                        .combinedClickable(onClick = { onOpen(movie) }, onLongClick = { menu = true }),
+                        .combinedClickable(onClick = { if (continueStyle && onPlay != null) onPlay(movie) else onOpen(movie) }, onLongClick = { menu = true }),
                 ) {
                     Box(
                         modifier = Modifier
@@ -2770,17 +2955,20 @@ private fun SavedMovieRow(
                             }
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        MovieHtmlParser.cleanMovieTitle(movie.title) ?: movie.title,
-                        color = VideoColors.Text,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = 16.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 2.dp),
-                    )
+                    if (!continueStyle) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            MovieHtmlParser.cleanMovieTitle(movie.title) ?: movie.title,
+                            color = VideoColors.Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                            lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
+                        if (movie.progress > 0f) {
+                            val minutes = ((movie.durationMs - movie.positionMs).coerceAtLeast(0L) + 59_999L) / 60_000L
+                            Text(if (english) "$minutes min left" else "$minutes dk kaldı", color = VideoColors.TextSecondary,
+                                fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(start = 2.dp, top = 3.dp))
+                        }
+                    }
                 }
                 }
             }

@@ -176,6 +176,10 @@ data class WatchState(
     val streamError: Boolean = false,
     /** With [streamError]: the film's site (and every other source) had only a short stand-in clip, no real video. */
     val streamUnavailable: Boolean = false,
+    /** A film not out yet: its page has only a YouTube trailer (its id); the player offers to play it. */
+    val movieTrailerId: String? = null,
+    /** The trailer is what plays now (a short clip then is no stand-in for a missing film). */
+    val movieTrailerPlaying: Boolean = false,
     val related: List<VideoEntry> = emptyList(),
     val relatedContinuation: String? = null,
     val liked: Boolean = false,
@@ -814,6 +818,8 @@ class VideosController(
                             streamLoading = false,
                             streamError = streams.isEmpty(),
                             streamUnavailable = streams.isEmpty() && resolved.unavailable,
+                            movieTrailerId = resolved.trailerId.takeIf { streams.isEmpty() },
+                            movieTrailerPlaying = false,
                             movieSeriesUrl = w.movieSeriesUrl ?: resolved.seriesUrl,
                             movieSeriesTitle = baseSeriesTitle ?: rawTitle,
                             movieTvshowId = w.movieTvshowId ?: resolved.tvshowId,
@@ -1129,10 +1135,39 @@ class VideosController(
         push(VideoRoute.Watch(item))
     }
 
+    /**
+     * The film is not out yet and its page has only the trailer: the person asked to see that. It plays through the
+     * YouTube engine; when it cannot be had the notice comes back.
+     */
+    fun playMovieTrailer() {
+        val w = _watch.value ?: return
+        val id = w.video.id
+        val trailer = w.movieTrailerId ?: return
+        _watch.update { it?.copy(streamLoading = true, streamError = false, streamUnavailable = false) }
+        watchJob?.cancel()
+        watchJob = scope.launch {
+            val found = movies.trailerStreams(trailer)
+            _watch.update { cur ->
+                when {
+                    cur?.video?.id != id -> cur
+                    found.isEmpty() -> cur.copy(streamLoading = false, streamError = true, streamUnavailable = true)
+                    else -> cur.copy(
+                        qualities = found,
+                        quality = found.pickDefault(maxHeight()),
+                        streamLoading = false,
+                        streamError = false,
+                        streamUnavailable = false,
+                        movieTrailerPlaying = true,
+                    )
+                }
+            }
+        }
+    }
+
     fun retryStream() {
         val w = _watch.value ?: return
         val id = w.video.id
-        _watch.update { it?.copy(streamLoading = true, streamError = false, streamUnavailable = false) }
+        _watch.update { it?.copy(streamLoading = true, streamError = false, streamUnavailable = false, movieTrailerPlaying = false) }
         val extUrl = externalUrlOf(id)
         // A stream kept from before may be the one that stopped working: retrying asks the site again.
         if (extUrl != null) movies.forgetStream(extUrl)
@@ -1155,6 +1190,8 @@ class VideosController(
         val w = _watch.value ?: return
         val id = w.video.id
         val url = externalUrlOf(id) ?: return
+        // A trailer the person asked for is short on purpose: it is not a stand-in for a missing film.
+        if (w.movieTrailerPlaying) return
         val bad = w.quality ?: return
         if (bad.isLive || !standInsSeen.add(id + "|" + bad.videoUrl)) return
         val badHost = MovieHtmlParser.originOf(bad.videoUrl)

@@ -110,6 +110,11 @@ data class ResolvedMovieStream(
      * is then empty, and the film library looks for the same film or episode on the other sources.
      */
     val unavailable: Boolean = false,
+    /**
+     * The page has no film to play, only a YouTube trailer (the film is not in the cinemas yet): the trailer's id. The
+     * player says so and plays the trailer only when asked; a trailer is never taken for the film.
+     */
+    val trailerId: String? = null,
 )
 
 /**
@@ -2399,56 +2404,85 @@ internal suspend fun resolveDizidadStreamOrNull(
     val episodes = MovieHtmlParser.extractDizidadEpisodes(html, pageUrl)
     val seasons = episodes.map { it.season }.distinct().sorted()
 
-    var epUrl = pageUrl
-    var epHtml = html
-    var tvTarget = MovieHtmlParser.extractTvVideoTarget(epHtml, epUrl)
-    if (tvTarget == null) {
-        val candidateEp = episodes.firstOrNull()?.pageUrl ?: MovieHtmlParser.extractDizidadFirstEpisode(html)
-        if (candidateEp != null) {
-            val fetched = probeOrNull { fetch(candidateEp, headers, pageUrl) }
-            if (fetched != null) {
-                epUrl = fetched.finalUrl
-                epHtml = fetched.body
-                tvTarget = MovieHtmlParser.extractTvVideoTarget(epHtml, epUrl)
+    // A series page picks an episode of its own; an episode page plays itself.
+    val isSeriesPage = pageUrl.contains("/diziler/", ignoreCase = true)
+
+    /** What one page (an episode's, or the page itself) gives to play: its player's streams, or a YouTube upload it embeds. */
+    class Attempt(
+        val epUrl: String,
+        val captions: List<VideoCaption>,
+        val expanded: GenericStreamResult,
+        val youtubeId: String?,
+    ) {
+        val plays: Boolean get() = expanded.streams.isNotEmpty() || youtubeId != null || expanded.placeholderOnly
+    }
+
+    suspend fun attempt(epUrl: String, epHtml: String): Attempt {
+        val tvTarget = MovieHtmlParser.extractTvVideoTarget(epHtml, epUrl)
+        val rawStreams = ArrayList<VideoQuality>()
+        val captions = ArrayList<VideoCaption>(MovieHtmlParser.extractCaptions(epHtml, epUrl))
+
+        if (tvTarget != null) {
+            val (playerOrigin, hash) = tvTarget
+            val pmApiUrl = "$playerOrigin/tv/video/$hash?do=getVideo"
+            val pmHeaders = headers + mapOf(
+                "Referer" to "$playerOrigin/tv/video/$hash",
+                "X-Requested-With" to "XMLHttpRequest",
+            )
+            val pmRes = probeOrNull {
+                postForm(pmApiUrl, mapOf("hash" to hash, "r" to "$origin/", "s" to ""), pmHeaders)
+            }
+            val streamUrl = pmRes?.body?.let { MovieHtmlParser.extractPeacemakerStreamUrl(it) }
+            if (streamUrl != null) {
+                rawStreams += VideoQuality(
+                    height = 1080,
+                    fps = 30,
+                    videoUrl = streamUrl,
+                    audioUrl = null,
+                    isLive = false,
+                    headers = headers,
+                )
+            }
+        }
+
+        val expanded = if (rawStreams.isNotEmpty()) {
+            expandGenericHls(rawStreams, fetch)
+        } else {
+            resolveGenericStreams(epUrl, epHtml, headers, fetch, expandHls = true)
+        }
+        // An episode the site shows as the channel's own YouTube upload: it plays through the YouTube engine instead.
+        // The series page's own trailer is not the series (the show's "first promo" once played as if it were it).
+        val trailerOnly = isSeriesPage && episodes.isNotEmpty() && epUrl == pageUrl
+        val youtubeId = if (expanded.streams.isEmpty() && !trailerOnly) MovieHtmlParser.extractYouTubeEmbedId(epHtml) else null
+        return Attempt(epUrl, captions, expanded, youtubeId)
+    }
+
+    var chosen: Attempt? = null
+    var firstTried: Attempt? = null
+    if (MovieHtmlParser.extractTvVideoTarget(html, pageUrl) != null) {
+        chosen = attempt(pageUrl, html)
+    } else {
+        // The first episode; when its page has nothing to play (some series are on this site only from a later
+        // episode on), the newest two, so a series page still opens on an episode that plays.
+        val first = episodes.firstOrNull()?.pageUrl ?: MovieHtmlParser.extractDizidadFirstEpisode(html)
+        val newest = if (isSeriesPage) episodes.asReversed().take(2).map { it.pageUrl } else emptyList()
+        for (candidate in (listOfNotNull(first) + newest).distinct()) {
+            val fetched = probeOrNull { fetch(candidate, headers, pageUrl) } ?: continue
+            val tried = attempt(fetched.finalUrl, fetched.body)
+            if (firstTried == null) firstTried = tried
+            if (tried.plays) {
+                chosen = tried
+                break
             }
         }
     }
-
-    val rawStreams = ArrayList<VideoQuality>()
-    val captions = ArrayList<VideoCaption>(MovieHtmlParser.extractCaptions(epHtml, epUrl))
-
-    if (tvTarget != null) {
-        val (playerOrigin, hash) = tvTarget
-        val pmApiUrl = "$playerOrigin/tv/video/$hash?do=getVideo"
-        val pmHeaders = headers + mapOf(
-            "Referer" to "$playerOrigin/tv/video/$hash",
-            "X-Requested-With" to "XMLHttpRequest",
-        )
-        val pmRes = probeOrNull {
-            postForm(pmApiUrl, mapOf("hash" to hash, "r" to "$origin/", "s" to ""), pmHeaders)
-        }
-        val streamUrl = pmRes?.body?.let { MovieHtmlParser.extractPeacemakerStreamUrl(it) }
-        if (streamUrl != null) {
-            rawStreams += VideoQuality(
-                height = 1080,
-                fps = 30,
-                videoUrl = streamUrl,
-                audioUrl = null,
-                isLive = false,
-                headers = headers,
-            )
-        }
-    }
-
-    val expanded = if (rawStreams.isNotEmpty()) {
-        expandGenericHls(rawStreams, fetch)
-    } else {
-        resolveGenericStreams(epUrl, epHtml, headers, fetch, expandHls = true)
-    }
-    // An episode the site shows as the channel's own YouTube upload: it plays through the YouTube engine instead.
-    val youtubeId = if (expanded.streams.isEmpty()) MovieHtmlParser.extractYouTubeEmbedId(epHtml) else null
-    if (expanded.streams.isEmpty() && youtubeId == null && !expanded.placeholderOnly) return null
-    val mergedCaptions = (captions + expanded.captions).distinctBy { it.url }
+    val picked = chosen ?: firstTried ?: attempt(pageUrl, html)
+    val expanded = picked.expanded
+    val nothing = expanded.streams.isEmpty() && picked.youtubeId == null && !expanded.placeholderOnly
+    // Nothing plays. A page with no episodes to show gives no answer (the generic reader may know better); a series
+    // page keeps its episode list (each episode has a page of its own) and says the video is not here.
+    if (nothing && !(isSeriesPage && episodes.isNotEmpty())) return null
+    val mergedCaptions = (picked.captions + expanded.captions).distinctBy { it.url }
 
     return ResolvedMovieStream(
         title = pageTitle,
@@ -2464,9 +2498,9 @@ internal suspend fun resolveDizidadStreamOrNull(
         seriesOrigin = origin,
         seriesUrl = pageUrl.takeIf { it.contains("/diziler/", ignoreCase = true) },
         episodes = episodes,
-        activeEpisodeUrl = epUrl.takeIf { episodes.isNotEmpty() || it != pageUrl },
-        youtubeId = youtubeId,
-        unavailable = expanded.streams.isEmpty() && expanded.placeholderOnly,
+        activeEpisodeUrl = picked.epUrl.takeIf { episodes.isNotEmpty() || it != pageUrl },
+        youtubeId = picked.youtubeId,
+        unavailable = expanded.streams.isEmpty() && (expanded.placeholderOnly || nothing),
     )
 }
 
@@ -2479,6 +2513,8 @@ expect suspend fun fetchSeriesSeasonEpisodes(
 ): Result<List<MovieEpisode>>
 
 /** Fetches and parses a catalog/search/genre/next page from an admin-configured [source] via pure HTTP (no WebView). */
+internal expect suspend fun fetchMovieHeroArtwork(card: MovieCard): String?
+
 expect suspend fun fetchMovieCatalog(source: MovieSource, query: String = "", pageUrlOverride: String? = null): Result<MovieCatalogPage>
 
 /** Resolves a direct stream URL or HTML film page URL into playable Media3 streams via fast parallel HTTP scraping (no WebView). */

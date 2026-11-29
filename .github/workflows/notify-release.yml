@@ -20,12 +20,13 @@ jobs:
       - name: Send the push message
         env:
           TAG: ${{ github.event.release.tag_name }}
+          RELEASE_NOTES: ${{ github.event.release.body }}
           ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
           SERVICE_ACCOUNT: ${{ secrets.FCM_SERVICE_ACCOUNT_JSON }}
         run: |
           VERSION="${TAG#v}"
           PROJECT="$(jq -r .project_id <<< "$SERVICE_ACCOUNT")"
-          BODY="$(jq -n --arg v "$VERSION" '{message: {topic: "releases", data: {type: "update", version: $v}, android: {priority: "HIGH"}}}')"
+          BODY="$(jq -n --arg v "$VERSION" --arg notes "${RELEASE_NOTES:0:900}" '{message: {topic: "releases", data: {type: "update", version: $v, body: $notes}, android: {priority: "HIGH"}}}')"
           curl --fail-with-body -sS -X POST \
             "https://fcm.googleapis.com/v1/projects/${PROJECT}/messages:send" \
             -H "Authorization: Bearer ${ACCESS_TOKEN}" \
