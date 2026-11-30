@@ -1,6 +1,6 @@
 """Sends the "new version" push message to every phone that has QMusic, straight from this computer.
 
-Use it right after publishing a release (the GitHub Actions workflow does the same when its account is in good standing):
+Use it right after publishing a release. Notifications are sent directly through Firebase, not GitHub Actions:
 
     python notify-release.py <path-to-firebase-service-account.json> <version> [release-notes.md]
 
