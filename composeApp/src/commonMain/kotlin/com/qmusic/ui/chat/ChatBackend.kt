@@ -388,6 +388,8 @@ data class ChatMessage(
     val locked: Boolean = false,
     /** An interactive /oyna chat game card (live state lives under games/{chatId}/{id}). */
     val game: com.qmusic.ui.chat.games.ChatGameRef? = null,
+    /** This phone could not submit the message; it can be retried while this app session is alive. */
+    val failed: Boolean = false,
 )
 
 /** A GIF or a sticker in a message: where it is and its size; a sticker shows without a bubble. */
@@ -493,6 +495,9 @@ interface ChatBackend {
     fun otherDeliveredAt(chatId: String, otherUid: String): Flow<Long> = kotlinx.coroutines.flow.flowOf(0L)
 
     suspend fun send(other: ChatUser, text: String, share: SharedItem?, replyTo: ChatReply?): Result<Unit>
+    /** Retry or discard a locally failed message; neither operation changes a delivered message. */
+    fun retryFailedMessage(chatId: String, messageId: String) {}
+    fun discardFailedMessage(chatId: String, messageId: String) {}
     suspend fun markRead(chatId: String)
     suspend fun markUnread(chatId: String) {}
     suspend fun clearChat(chatId: String) {}

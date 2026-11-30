@@ -1868,7 +1868,7 @@ private fun ConversationPage(
                                     selecting = selected.isNotEmpty(),
                                     selected = m.id in selected,
                                     onToggleSelect = { selected = if (m.id in selected) selected - m.id else selected + m.id },
-                                    onStartSelect = { selected = setOf(m.id); reactFor = m.id },
+                                    onStartSelect = { if (!m.failed) { selected = setOf(m.id); reactFor = m.id } },
                                     reactBar = reactFor == m.id && selected == setOf(m.id),
                                     showMenu = menuFor == m.id,
                                     onMenuClosed = { menuFor = null; selected = emptySet() },
@@ -1883,14 +1883,14 @@ private fun ConversationPage(
                                     },
                                     onForward = if (m.viewOnce || secretChat || m.locked) null else ({ forwarding = listOf(m) }),
                                     pinned = pins.any { it.messageId == m.id },
-                                    onPin = if (canPin && !m.deleted && !m.pending) ({
+                                    onPin = if (canPin && !m.deleted && !m.pending && !m.failed) ({
                                         if (pins.any { it.messageId == m.id }) controller.pin(other, m, quoteText(m, s.english), false)
                                         else pinTarget = m
                                     }) else null,
                                     openedOnce = if (mine) openedMap[m.id].orEmpty().any { it != me.uid } else me.uid in openedMap[m.id].orEmpty(),
                                     onOpenOnce = { viewOnceOpen = m },
                                     mentionsMe = me.uid in m.mentions,
-                                    onEdit = if (mine && !m.deleted && m.attachment == null && m.images.isEmpty() && m.share == null && m.text.isNotEmpty() && !m.pending) {
+                                    onEdit = if (mine && !m.deleted && m.attachment == null && m.images.isEmpty() && m.share == null && m.text.isNotEmpty() && !m.pending && !m.failed) {
                                         { editing = m; text = m.text; replyTo = null }
                                     } else null,
                                     onStar = { controller.setStarred(other, m, if (mine) me.name else memberNames[m.from] ?: other.name, title, m.id !in starredIds) },
@@ -1948,6 +1948,22 @@ private fun ConversationPage(
                                     onGameJoin = { row.m.game?.let { ref -> controller.joinGame(other, ref.id) { openGameId = ref.id } } },
                                     onGameOpen = { row.m.game?.let { ref -> openGameId = ref.id } },
                                 )
+                                if (mine && m.failed) {
+                                    Row(
+                                        modifier = Modifier.align(Alignment.End).padding(top = 2.dp, end = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            if (s.english) "Not sent · Tap to retry" else "Gönderilemedi · Tekrar dene",
+                                            color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { controller.retryFailed(other, m) }
+                                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                                        )
+                                        IconButton(onClick = { controller.discardFailed(other, m) }, modifier = Modifier.size(40.dp)) {
+                                            Icon(QMusicIcons.Close, contentDescription = if (s.english) "Discard failed message" else "Gönderilemeyen mesajı kaldır", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
                             }
                         }
                         }
@@ -2178,20 +2194,22 @@ private fun ConversationPage(
             ConversationInputRow(
                 controller, s, other, isClaude, recorder, voicePlayer, askMic, sounds, quoted, inputFocus, keyboard, submit, recPaused, level,
                 voicePreviewState, recordingSinceState, lockedState, cancellingState, elapsedState, attachState, emojiOpenState,
-                textState, editingState, replyToState, micReadyState, schedulingState,
+                textState, editingState, replyToState, micReadyState, schedulingState, takePhoto,
             )
         }
         if (attach && !isBlocked && !writeLocked) {
             val tr = !s.english
             val actions = buildList {
-                add(AttachAction(if (tr) "Galeri" else "Gallery", QMusicIcons.Samples, Color(0xFF1E88E5)) { attach = false; pickPhoto() })
-                add(AttachAction(s.camera, QMusicIcons.Camera, Color(0xFFE91E63)) { attach = false; takePhoto() })
+                add(AttachAction(if (tr) "Galeri" else "Gallery", QMusicIcons.PhotoGallery, Color(0xFF1E88E5)) { attach = false; pickPhoto() })
+                add(AttachAction(s.camera, QMusicIcons.PhotoCamera, Color(0xFFE91E63)) { attach = false; takePhoto() })
                 add(AttachAction(s.location, QMusicIcons.Location, Color(0xFF00B86B)) {
                     attach = false
                     locationChoice = true
                 })
                 add(AttachAction(s.contact, QMusicIcons.Contact, Color(0xFF2196F3)) { attach = false; pickContact() })
                 add(AttachAction(if (tr) "Belge" else "Document", QMusicIcons.File, Color(0xFF7E57C2)) { attach = false; pickFile() })
+                if (!isClaude) add(AttachAction(s.poll, QMusicIcons.Poll, Color(0xFFFFB300)) { attach = false; pollDialog = true })
+                if (!isClaude) add(AttachAction(if (tr) "Etkinlik" else "Event", QMusicIcons.Timer, Color(0xFFE53958)) { attach = false; eventDialog = true })
                 add(AttachAction(s.videoAttach, QMusicIcons.VideoPlay, Color(0xFFF4511E)) { attach = false; pickVideo() })
                 ChatMediaHooks.captureVideo?.let { startCapture ->
                     add(AttachAction(s.recordVideo, QMusicIcons.VideoCallFilled, Ink) {
@@ -2199,8 +2217,6 @@ private fun ConversationPage(
                         startCapture { file -> if (file != null) pendingVideo = file }
                     })
                 }
-                if (!isClaude) add(AttachAction(s.poll, QMusicIcons.Poll, Color(0xFFFFB300)) { attach = false; pollDialog = true })
-                if (!isClaude) add(AttachAction(if (tr) "Etkinlik" else "Event", QMusicIcons.Timer, Color(0xFFE53958)) { attach = false; eventDialog = true })
                 if (!isClaude && controller.admin.featureEnabled { it.games }) add(AttachAction(s.playGame, QMusicIcons.Dice, Color(0xFF8B5CF6)) { attach = false; gamePickerOpen = true })
                 // What plays in Nuvelo now: sent as a card.
                 shareables().forEach { item ->
@@ -2317,6 +2333,49 @@ private fun ConversationPage(
 }
 
 
+@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+@Composable
+private fun HeldRecordingBar(elapsedMs: Long, hint: String, dragX: Float, modifier: Modifier) {
+    val transition = rememberInfiniteTransition()
+    val sweep by transition.animateFloat(1f, -1f, infiniteRepeatable(tween(2400, easing = androidx.compose.animation.core.LinearEasing)))
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val width = with(density) { 240.dp.toPx() }
+    val center = width * sweep
+    val brush = androidx.compose.ui.graphics.Brush.linearGradient(
+        colors = listOf(TextMuted, TextMuted.copy(alpha = .3f), TextMuted),
+        start = androidx.compose.ui.geometry.Offset(center - width * .2f, 0f),
+        end = androidx.compose.ui.geometry.Offset(center + width * .2f, 0f),
+    )
+    Row(modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(DarkSurfaceVariant).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(QMusicIcons.Mic, contentDescription = null, tint = Color(0xFFE84362), modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(mmss(elapsedMs), color = TextPrimary, fontSize = 15.sp)
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f).clip(RoundedCornerShape(1.dp)), contentAlignment = Alignment.CenterEnd) {
+            Text(hint, style = TextStyle(brush = brush, fontSize = 12.sp), maxLines = 1, softWrap = false,
+                modifier = Modifier.graphicsLayer { translationX = dragX })
+        }
+    }
+}
+
+@Composable
+private fun VoiceDiscardAnimation() {
+    val progress = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) { progress.animateTo(1f, tween(700, easing = androidx.compose.animation.core.LinearEasing)) }
+    androidx.compose.ui.window.Popup(alignment = Alignment.TopStart, properties = androidx.compose.ui.window.PopupProperties(focusable = false)) {
+        Box(Modifier.size(width = 36.dp, height = 44.dp), contentAlignment = Alignment.BottomCenter) {
+            Icon(QMusicIcons.Trash, contentDescription = null, tint = TextSecondary.copy(alpha = (1f - progress.value).coerceIn(0f, 1f)), modifier = Modifier.size(20.dp))
+            Icon(QMusicIcons.Mic, contentDescription = null, tint = Color(0xFFE84362).copy(alpha = if (progress.value < .8f) 1f else (1f - progress.value) * 5f),
+                modifier = Modifier.size(16.dp).graphicsLayer {
+                    translationY = (-32f * kotlin.math.sin(progress.value * kotlin.math.PI.toFloat())).dp.toPx() - 12.dp.toPx()
+                    rotationZ = -50f * (1f - progress.value)
+                    scaleX = 1f - .5f * progress.value
+                    scaleY = scaleX
+                })
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationInputRow(
@@ -2346,6 +2405,7 @@ private fun ConversationInputRow(
     replyToState: androidx.compose.runtime.MutableState<ChatMessage?>,
     micReadyState: androidx.compose.runtime.MutableState<Boolean>,
     schedulingState: androidx.compose.runtime.MutableState<Boolean>,
+    takePhoto: () -> Unit,
 ) {
     var voicePreview by voicePreviewState
     var recordingSince by recordingSinceState
@@ -2360,6 +2420,25 @@ private fun ConversationInputRow(
     var micReady by micReadyState
     var scheduling by schedulingState
     val enterSends = LocalEnterSends.current
+    var dragX by remember { mutableStateOf(0f) }
+    var dragY by remember { mutableStateOf(0f) }
+    var discardAnimation by remember { mutableStateOf(false) }
+    var lockConfirmation by remember { mutableStateOf(false) }
+    LaunchedEffect(locked) {
+        if (locked) { lockConfirmation = true; kotlinx.coroutines.delay(700); lockConfirmation = false }
+        else lockConfirmation = false
+    }
+    val voiceLevels = remember { androidx.compose.runtime.mutableStateListOf<Float>() }
+    LaunchedEffect(recordingSince, elapsed, recPaused) {
+        if (recordingSince == null) voiceLevels.clear()
+        else if (!recPaused) {
+            voiceLevels.add(level.coerceIn(0f, 1f))
+            if (voiceLevels.size > 80) voiceLevels.removeAt(0)
+        }
+    }
+    LaunchedEffect(discardAnimation) {
+        if (discardAnimation) { kotlinx.coroutines.delay(800); discardAnimation = false }
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
@@ -2379,61 +2458,60 @@ private fun ConversationInputRow(
             )
         } else if (recordingSince != null) {
             if (locked) {
-                IconButton(onClick = {
-                    recorder?.cancel()
-                    controller.setRecording(other, false)
-                    recordingSince = null
-                    locked = false
-                }) { Icon(QMusicIcons.Trash, contentDescription = com.qmusic.ui.A11y.delete, tint = TextPrimary) }
-            }
-            RecordingBar(
-                elapsedMs = elapsed,
-                level = level,
-                hint = if (locked) (if (recPaused) s.voicePaused else s.voiceLocked) else s.voiceSlideCancel + "   " + s.voiceSlideLock,
-                cancelling = cancelling,
-                modifier = Modifier.weight(1f),
-                paused = recPaused,
-            )
-            if (locked && recorder?.canPause == true) {
-                if (!recPaused) {
-                    IconButton(onClick = { recorder.pause() }) {
-                        Icon(QMusicIcons.Pause, contentDescription = s.voicePause, tint = Ink)
-                    }
-                } else {
-                    IconButton(onClick = {
-                        val draft = recorder.stop()
-                        controller.setRecording(other, false)
-                        recordingSince = null
-                        locked = false
-                        if (draft != null) {
-                            voicePreview = draft
-                            voicePlayer?.toggle(draft.location)
-                        } else if (recorder.lastSilent) {
-                            controller.reportError(s.micSilent)
+                Column(Modifier.weight(1f).animateContentSize(tween(200))) {
+                    Row(Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(mmss(elapsed), color = TextPrimary, fontSize = 14.sp)
+                        Spacer(Modifier.width(12.dp))
+                        androidx.compose.foundation.Canvas(Modifier.weight(1f).height(28.dp)) {
+                            val barWidth = 2.dp.toPx()
+                            val gap = 2.dp.toPx()
+                            val shown = voiceLevels.takeLast((size.width / (barWidth + gap)).toInt().coerceAtLeast(1))
+                            shown.forEachIndexed { i, value ->
+                                val h = (4.dp.toPx() + value * (size.height - 4.dp.toPx())).coerceAtMost(size.height)
+                                val x = size.width - (shown.size - i) * (barWidth + gap)
+                                drawLine(Color(0xFF9EADAF), androidx.compose.ui.geometry.Offset(x, (size.height - h) / 2), androidx.compose.ui.geometry.Offset(x, (size.height + h) / 2), barWidth)
+                            }
                         }
-                    }) {
-                        Icon(QMusicIcons.Play, contentDescription = s.voicePreview, tint = Ink)
                     }
-                    IconButton(onClick = { recorder.resume() }) {
-                        Icon(QMusicIcons.Mic, contentDescription = s.voiceResume, tint = Ink)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = {
+                            recorder?.cancel()
+                            controller.setRecording(other, false)
+                            recordingSince = null
+                            locked = false
+                            discardAnimation = true
+                        }) { Icon(QMusicIcons.Trash, contentDescription = com.qmusic.ui.A11y.delete, tint = Color(0xFFE84362)) }
+                        if (recorder?.canPause == true) {
+                            Row(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(22.dp)).background(DarkSurfaceVariant)
+                                .clickable { if (recPaused) recorder.resume() else recorder.pause() },
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                                Icon(if (recPaused) QMusicIcons.Mic else QMusicIcons.Pause, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (recPaused) s.voiceResume else s.voicePause, color = TextPrimary, fontSize = 14.sp)
+                            }
+                            if (recPaused) IconButton(onClick = {
+                                val draft = recorder.stop()
+                                controller.setRecording(other, false)
+                                recordingSince = null
+                                locked = false
+                                if (draft != null) { voicePreview = draft; voicePlayer?.toggle(draft.location) }
+                                else if (recorder.lastSilent) controller.reportError(s.micSilent)
+                            }) { Icon(QMusicIcons.Play, contentDescription = s.voicePreview, tint = Ink) }
+                        }
                     }
                 }
+            } else {
+                HeldRecordingBar(elapsed, s.voiceSlideCancel, dragX, Modifier.weight(1f))
             }
         } else {
-            IconButton(onClick = {
-                attach = !attach
-                if (attach) {
-                    emojiOpen = false
-                    keyboard?.hide()
-                }
-            }) { Icon(if (attach) QMusicIcons.Close else QMusicIcons.Add, contentDescription = null, tint = Ink) }
+            if (discardAnimation) VoiceDiscardAnimation()
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(22.dp))
                     .background(DarkSurfaceVariant)
-                    .padding(start = 4.dp, end = 16.dp),
+                    .padding(start = 4.dp, end = 4.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
                 Box(
@@ -2467,6 +2545,17 @@ private fun ConversationInputRow(
                         },
                 )
             }
+            Box(Modifier.size(40.dp).clip(CircleShape).clickable {
+                attach = !attach
+                if (attach) { emojiOpen = false; keyboard?.hide() }
+            }, contentAlignment = Alignment.Center) {
+                Icon(QMusicIcons.Attach, contentDescription = if (s.english) "Attach" else "Ekle", tint = TextSecondary, modifier = Modifier.size(23.dp))
+            }
+            if (text.isBlank()) {
+                Box(Modifier.size(40.dp).clip(CircleShape).clickable { attach = false; emojiOpen = false; takePhoto() }, contentAlignment = Alignment.Center) {
+                    Icon(QMusicIcons.PhotoCamera, contentDescription = s.camera, tint = TextSecondary, modifier = Modifier.size(23.dp))
+                }
+            }
             }
         }
         Spacer(Modifier.width(6.dp))
@@ -2484,6 +2573,11 @@ private fun ConversationInputRow(
             ) { Icon(QMusicIcons.Send, contentDescription = s.send, tint = InkInverse, modifier = Modifier.size(20.dp)) }
         } else if (locked && recordingSince != null) {
             // Locked: the button sends.
+            if (lockConfirmation) {
+                androidx.compose.ui.window.Popup(alignment = Alignment.TopEnd, offset = androidx.compose.ui.unit.IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { (-100).dp.roundToPx() }), properties = androidx.compose.ui.window.PopupProperties(focusable = false)) {
+                    Icon(QMusicIcons.Lock, contentDescription = null, tint = Color(0xFF1DAA61), modifier = Modifier.size(20.dp))
+                }
+            }
             Box(
                 modifier = Modifier.size(44.dp).clip(CircleShape).background(Ink).clickable {
                     recordingSince = null
@@ -2527,8 +2621,6 @@ private fun ConversationInputRow(
                 Box(
                     modifier = Modifier
                         .size(if (recordingSince != null) 56.dp else 44.dp)
-                        .clip(CircleShape)
-                        .background(if (recordingSince != null) (if (cancelling) Color(0xFF555555) else Color(0xFFFF4D4D)) else Ink)
                         .pointerInput(micReady) {
                             awaitEachGesture {
                                 val down = awaitFirstDown()
@@ -2543,14 +2635,20 @@ private fun ConversationInputRow(
                                 elapsed = 0L
                                 recordingSince = Clock.System.now().toEpochMilliseconds()
                                 cancelling = false
+                                dragX = 0f
+                                dragY = 0f
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    dragX = (change.position.x - down.position.x).coerceIn(-cancelAt, 0f)
+                                    dragY = (change.position.y - down.position.y).coerceIn(-lockAt, 0f)
                                     cancelling = change.position.x - down.position.x < -cancelAt
                                     // Slid up: it goes on without the finger, with its own pause, preview, send and bin buttons.
                                     if (change.position.y - down.position.y < -lockAt) {
                                         locked = true
                                         cancelling = false
+                                        dragX = 0f
+                                        dragY = 0f
                                         change.consume()
                                         return@awaitEachGesture
                                     }
@@ -2560,9 +2658,12 @@ private fun ConversationInputRow(
                                 val thrownAway = cancelling
                                 recordingSince = null
                                 cancelling = false
+                                dragX = 0f
+                                dragY = 0f
                                 if (thrownAway) {
                                     recorder.cancel()
                                     controller.setRecording(other, false)
+                                    discardAnimation = true
                                 } else {
                                     val voice = recorder.stop()
                                     controller.setRecording(other, false)
@@ -2578,7 +2679,15 @@ private fun ConversationInputRow(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(QMusicIcons.Mic, contentDescription = s.voiceHold, tint = if (recordingSince != null) Ink else InkInverse, modifier = Modifier.size(22.dp))
+                    val scale = if (recordingSince != null) 1f - 0.72f * (-dragY / lockAt).coerceIn(0f, 1f) else 1f
+                    Box(Modifier.fillMaxSize().graphicsLayer {
+                        translationX = dragX
+                        translationY = dragY
+                        scaleX = scale
+                        scaleY = scale
+                    }.clip(CircleShape).background(Color(0xFF1DAA61)), contentAlignment = Alignment.Center) {
+                        Icon(QMusicIcons.Mic, contentDescription = s.voiceHold, tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
                 }
             }
         } else {
@@ -2742,7 +2851,14 @@ private fun ConversationDialogs(
                     if (scheduledHere.isEmpty()) Text("-", color = TextSecondary)
                     scheduledHere.forEach { sm ->
                         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                            Text(whenLabel(sm.at, s), color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                when {
+                                    sm.retryAt > 0L -> if (s.english) "Not sent · will retry" else "Gönderilemedi · tekrar denenecek"
+                                    sm.at <= Clock.System.now().toEpochMilliseconds() -> if (s.english) "Waiting to send" else "Gönderilmeyi bekliyor"
+                                    else -> whenLabel(sm.at, s)
+                                },
+                                color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                            )
                             Text(sm.text, color = TextPrimary, fontSize = 15.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                             Row {
                                 TextButton(onClick = { ScheduledMessages.sendNow(sm.id) }) { Text(s.sendNow, color = Ink) }
@@ -3767,10 +3883,31 @@ private fun ProfilePage(controller: ChatController, s: ChatStrings, me: ChatUser
     val isClaude = isAiBot(user.uid)
     val isBlocked = user.uid in blocked
     val friendStatus by remember(user.uid) { controller.friendStatus(user.uid) }.collectAsState(initial = FriendStatus.NONE)
+    val profileList = androidx.compose.foundation.lazy.rememberLazyListState()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val fadeStart = with(density) { 90.dp.toPx() }
+    val fadeDistance = with(density) { 70.dp.toPx() }
+    val compactProgress = if (profileList.firstVisibleItemIndex > 0) 1f else
+        ((profileList.firstVisibleItemScrollOffset - fadeStart) / fadeDistance).coerceIn(0f, 1f)
 
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp)) {
-            item { TopBar("", { controller.pop() }) }
+        Column(Modifier.fillMaxSize()) {
+        TopBar("", { controller.pop() }, leading = {
+            if (compactProgress > 0f) {
+                Row(
+                    Modifier.fillMaxWidth().graphicsLayer {
+                        alpha = compactProgress
+                        translationY = (1f - compactProgress) * 5.dp.toPx()
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChatAvatar(user, 34.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(user.name, color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else Spacer(Modifier.fillMaxWidth())
+        })
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = profileList, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp)) {
             item {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.clip(CircleShape).clickable(enabled = user.photo != null) { bigPhoto = true }) { ChatAvatar(user, 132.dp) }
@@ -3867,6 +4004,7 @@ private fun ProfilePage(controller: ChatController, s: ChatStrings, me: ChatUser
                     )
                 }
             }
+        }
         }
         if (bigPhoto && user.photo != null) {
             ZoomablePhoto(user.photo, user.name) { bigPhoto = false }
@@ -4126,8 +4264,8 @@ private fun Bubble(
             .background(if (selected) Ink.copy(alpha = 0.12f) else Color.Transparent)
             // Picking: a tap anywhere on its row ticks it (or unticks it).
             .then(if (selecting) Modifier.clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) { onToggleSelect() } else Modifier)
-            .pointerInput(m.id, selecting, m.deleted, m.system) {
-                if (selecting || m.deleted || m.system) return@pointerInput
+            .pointerInput(m.id, selecting, m.deleted, m.system, m.failed) {
+                if (selecting || m.deleted || m.system || m.failed) return@pointerInput
                 // Where the finger has pulled it, kept here: each move adds to this, not to the shown value (which
                 // lags a frame behind on a slow phone, so the bubble jumped back and forth: the shaking).
                 var pulled = 0f
@@ -4196,6 +4334,7 @@ private fun Bubble(
         Column(
             modifier = Modifier
                 .widthIn(max = 300.dp)
+                .animateContentSize(tween(com.qmusic.ui.motion.Motion.SHORT))
                 .clip(bubbleShape)
                 .background(bubbleColor)
                 .then(
@@ -4221,7 +4360,7 @@ private fun Bubble(
                         if (selecting) onToggleSelect() else onStartSelect()
                     },
                     // Two quick taps: a heart (again: taken back).
-                    onDoubleClick = if (selecting || m.deleted || m.pending) null else ({ onReact(if (reactions[myUid] == REACTIONS.first()) null else REACTIONS.first()) }),
+                    onDoubleClick = if (selecting || m.deleted || m.pending || m.failed) null else ({ onReact(if (reactions[myUid] == REACTIONS.first()) null else REACTIONS.first()) }),
                 )
                 .padding(if (hasCard) 4.dp else 0.dp),
         ) {
@@ -4399,7 +4538,7 @@ private fun Bubble(
                 if (mine && !m.deleted) {
                     Spacer(Modifier.width(4.dp))
                     // Waiting (no connection): a clock; sent: one grey tick; on their phone: two grey; read: two green.
-                    MessageTick(
+                    if (!m.failed) MessageTick(
                         when {
                             m.pending -> TickState.WAITING
                             read -> TickState.READ
@@ -4413,7 +4552,7 @@ private fun Bubble(
         }
         }
         // Just held: the reactions over it; touches elsewhere still go through (to pick more).
-        if (reactBar && !m.deleted && !m.pending) {
+        if (reactBar && !m.deleted && !m.pending && !m.failed) {
             androidx.compose.ui.window.Popup(
                 alignment = if (mine) Alignment.TopEnd else Alignment.TopStart,
                 offset = androidx.compose.ui.unit.IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { -52.dp.roundToPx() }),

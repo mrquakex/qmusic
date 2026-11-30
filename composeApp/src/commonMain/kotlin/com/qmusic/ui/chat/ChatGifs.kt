@@ -60,6 +60,7 @@ import com.qmusic.ui.theme.TextPrimary
 import com.qmusic.ui.theme.TextSecondary
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
 
 /** An image loader that plays animated GIFs and WebPs (the shared one shows only their first frame). */
 @Composable
@@ -76,6 +77,8 @@ internal fun MediaKeyboard(
     modifier: Modifier = Modifier,
 ) {
     var tab by remember { mutableIntStateOf(0) }
+    // Start fetching while the person is still choosing a tab.
+    LaunchedEffect(controller) { controller.searchGifs(stickers = true, query = "") }
     ExpandablePanel(collapsed = 360.dp, onDismiss = onDismiss, modifier = modifier) {
         // Emoji, GIF and stickers as one segmented control (as on WhatsApp).
         Row(
@@ -133,7 +136,7 @@ private fun GifGrid(controller: ChatController, s: ChatStrings, sticker: Boolean
     }
     // Typing waits a moment before it asks, so each letter is not a search.
     LaunchedEffect(sticker) {
-        snapshotFlow { query.trim() }.debounce(350).distinctUntilChanged().collect { q ->
+        snapshotFlow { query.trim() }.debounce { if (it.isEmpty()) 0L else 350L }.distinctUntilChanged().collectLatest { q ->
             items = null
             problem = null
             controller.searchGifs(sticker, q)
@@ -163,8 +166,8 @@ private fun GifGrid(controller: ChatController, s: ChatStrings, sticker: Boolean
         }
         val list = items
         when {
-            problem != null -> Text(problem.orEmpty(), color = TextSecondary, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(24.dp))
-            list == null -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Ink, strokeWidth = 2.dp, modifier = Modifier.size(24.dp)) }
+            problem != null && !(sticker && query.isBlank()) -> Text(problem.orEmpty(), color = TextSecondary, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(24.dp))
+            list == null && !(sticker && query.isBlank()) -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Ink, strokeWidth = 2.dp, modifier = Modifier.size(24.dp)) }
             else -> LazyVerticalGrid(
                 columns = GridCells.Fixed(if (sticker) 4 else 3),
                 state = grid,
@@ -215,7 +218,19 @@ private fun GifGrid(controller: ChatController, s: ChatStrings, sticker: Boolean
                     }
                     item(key = "popHead", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { GridHeading(if (english) "Popular" else "Popüler") }
                 }
-                items(list, key = { "s" + it.id }) { item -> StickerCell(item, loader, sticker, pick) }
+                if (list == null && problem == null) {
+                    item(key = "loading", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                        Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = Ink, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                        }
+                    }
+                }
+                if (problem != null) {
+                    item(key = "error", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                        Text(problem.orEmpty(), color = TextSecondary, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(16.dp))
+                    }
+                }
+                items(list.orEmpty(), key = { "s" + it.id }) { item -> StickerCell(item, loader, sticker, pick) }
             }
         }
         // KLIPY asks apps to name it where its results show.

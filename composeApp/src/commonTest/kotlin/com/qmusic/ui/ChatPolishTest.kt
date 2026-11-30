@@ -44,7 +44,8 @@ class ChatPolishTest {
     @Test
     fun wallpaperResolutionFollowsPerChatThenGlobalPhotoThenGlobalColor() {
         val empty = emptyMap<String, String>()
-        assertEquals(ResolvedWallpaper.None, ChatWallpaperStore.resolve("c1", 0, empty))
+        assertEquals(ResolvedWallpaper.Solid(8), ChatWallpaperStore.resolve("c1", 0, empty))
+        assertEquals(ResolvedWallpaper.None, ChatWallpaperStore.resolve("c1", -1, empty))
         assertEquals(ResolvedWallpaper.Solid(3), ChatWallpaperStore.resolve("c1", 3, empty))
 
         val withGlobalPhoto = mapOf(ChatWallpaperStore.GLOBAL_KEY to "photo:/tmp/bg.jpg")

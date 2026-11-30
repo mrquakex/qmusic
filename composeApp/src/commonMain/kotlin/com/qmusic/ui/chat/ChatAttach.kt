@@ -111,22 +111,35 @@ internal fun AttachPanel(
     val recent = rememberRecentPhotos(enabled = true)
     val scope = rememberCoroutineScope()
     var preparing by remember { mutableStateOf<String?>(null) }
+    var showMore by remember { mutableStateOf(false) }
+    val visibleActions = if (showMore) actions else actions.take(7)
     ExpandablePanel(collapsed = 380.dp, onDismiss = onDismiss, modifier = modifier) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(4),
             modifier = if (LocalWideLayout.current) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            items(actions, key = { it.label }) { a ->
-                Column(Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = a.run).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            items(visibleActions, key = { it.label }) { a ->
+                Column(Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = a.run).padding(horizontal = 6.dp, vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
-                        Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(50)).border(1.dp, TextSecondary.copy(alpha = 0.25f), RoundedCornerShape(50)),
+                        Modifier.fillMaxWidth().height(38.dp).clip(RoundedCornerShape(50)).border(1.dp, TextSecondary.copy(alpha = 0.25f), RoundedCornerShape(50)),
                         contentAlignment = Alignment.Center,
-                    ) { Icon(a.icon, contentDescription = null, tint = a.tint, modifier = Modifier.size(26.dp)) }
-                    Spacer(Modifier.height(6.dp))
+                    ) { Icon(a.icon, contentDescription = null, tint = a.tint, modifier = Modifier.size(23.dp)) }
+                    Spacer(Modifier.height(4.dp))
                     Text(a.label, color = TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (actions.size > 7) {
+                item(key = "more-actions") {
+                    Column(Modifier.clip(RoundedCornerShape(16.dp)).clickable { showMore = !showMore }.padding(horizontal = 6.dp, vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.fillMaxWidth().height(38.dp).clip(RoundedCornerShape(50)).border(1.dp, TextSecondary.copy(alpha = 0.25f), RoundedCornerShape(50)), contentAlignment = Alignment.Center) {
+                            Icon(if (showMore) QMusicIcons.ChevronUp else QMusicIcons.More, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(23.dp))
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(if (showMore) { if (english) "Less" else "Daha az" } else { if (english) "More" else "Diğer" }, color = TextSecondary, fontSize = 13.sp, maxLines = 1)
+                    }
                 }
             }
             item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(2.dp)) }

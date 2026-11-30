@@ -329,13 +329,16 @@ internal fun SettingsPage(controller: ChatController, s: ChatStrings, me: ChatUs
                 ChatWallpapers.forEachIndexed { i, colour ->
                     Box(
                         Modifier.size(width = 56.dp, height = 84.dp).clip(RoundedCornerShape(12.dp)).background(colour ?: BgRootColor)
-                            .border(2.dp, if (customPhoto == null && i == current) Ink else BorderLine, RoundedCornerShape(12.dp))
+                            .border(2.dp, if (customPhoto == null && (i == current || (current == 0 && i == NUVELO_ORBIT_WALLPAPER) || (current < 0 && i == 0))) Ink else BorderLine, RoundedCornerShape(12.dp))
                             .clickable {
                                 ChatWallpaperStore.clearGlobalPhoto()
                                 controller.setWallpaper(i)
                             },
                         contentAlignment = Alignment.Center,
-                    ) { if (colour == null) Text(s.wallpaperNone, color = TextSecondary, fontSize = 11.sp) }
+                    ) {
+                        if (i == NUVELO_ORBIT_WALLPAPER) NuveloOrbitPattern(Modifier.fillMaxSize())
+                        if (colour == null) Text(s.wallpaperNone, color = TextSecondary, fontSize = 11.sp)
+                    }
                 }
             }
             if (customPhoto != null) {
@@ -479,9 +482,9 @@ internal fun QrGlyph(tint: Color) {
 
 /** The wallpapers behind a chat's messages: none, then quiet dark tones that keep white and black bubbles readable. */
 internal val ChatWallpapers: List<Color?> get() = if (com.qmusic.ui.theme.lightTheme) {
-    listOf(null, Color(0xFFE6EEF6), Color(0xFFE7F2EA), Color(0xFFF5E8EC), Color(0xFFEFE9F6), Color(0xFFEEEEEE), Color(0xFFF6F0E4), Color(0xFFE4F2F2))
+    listOf(null, Color(0xFFE6EEF6), Color(0xFFE7F2EA), Color(0xFFF5E8EC), Color(0xFFEFE9F6), Color(0xFFEEEEEE), Color(0xFFF6F0E4), Color(0xFFE4F2F2), Color(0xFFF7F7F8))
 } else {
-    listOf(null, Color(0xFF0E1621), Color(0xFF0F1A14), Color(0xFF1A0F12), Color(0xFF15101C), Color(0xFF161616), Color(0xFF1C1710), Color(0xFF0D1A1A))
+    listOf(null, Color(0xFF0E1621), Color(0xFF0F1A14), Color(0xFF1A0F12), Color(0xFF15101C), Color(0xFF161616), Color(0xFF1C1710), Color(0xFF0D1A1A), Color(0xFF090A0D))
 }
 private val BgRootColor: Color get() = com.qmusic.ui.theme.BgRoot
 private val BorderLine: Color get() = com.qmusic.ui.theme.BorderHover
@@ -620,14 +623,16 @@ internal fun MediaTabs(
     onOpenVideo: (String) -> Unit,
     onOpenFile: (ChatAttachment) -> Unit,
 ) {
-    val photos = remember(messages) { messages.filter { !it.deleted }.flatMap { it.images }.asReversed() }
-    val videos = remember(messages) { messages.mapNotNull { it.attachment?.takeIf { a -> a.kind == AttachmentKind.VIDEO } }.asReversed() }
-    val files = remember(messages) { messages.mapNotNull { it.attachment?.takeIf { a -> a.kind == AttachmentKind.FILE } }.asReversed() }
-    val linkList = remember(messages) { messages.flatMap { links(it.text) }.distinct().asReversed() }
+    // Deleted and view-once messages must never reappear in a conversation's shared gallery.
+    val shareable = remember(messages) { messages.filter { !it.deleted && !it.viewOnce && !it.failed } }
+    val photos = remember(shareable) { shareable.flatMap { it.images }.asReversed() }
+    val videos = remember(shareable) { shareable.mapNotNull { it.attachment?.takeIf { a -> a.kind == AttachmentKind.VIDEO } }.asReversed() }
+    val files = remember(shareable) { shareable.mapNotNull { it.attachment?.takeIf { a -> a.kind == AttachmentKind.FILE } }.asReversed() }
+    val linkList = remember(shareable) { shareable.flatMap { links(it.text) }.distinct().asReversed() }
     var tab by remember { mutableStateOf(0) }
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(s.photos to photos.size, s.videos to videos.size, s.files to files.size, s.linksTab to linkList.size).forEachIndexed { i, (label, n) ->
                 Text(
                     "$label${if (n > 0) " $n" else ""}",

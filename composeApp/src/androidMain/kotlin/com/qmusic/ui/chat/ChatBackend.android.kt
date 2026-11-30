@@ -111,6 +111,70 @@ internal class FirebaseChatBackend private constructor(private val app: Context)
 
     /** Messages sent from this phone that the server has not confirmed yet (shown with a clock). */
     private val pendingIds = MutableStateFlow<Set<String>>(emptySet())
+    // Failed messages and retry payloads remain in memory, including for encrypted / secret chats.
+    private val failedOutbox = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
+    private data class FailedWrite(val chatId: String, val original: ChatMessage, val updates: Map<String, Any?>)
+    private val failedWrites = java.util.concurrent.ConcurrentHashMap<String, FailedWrite>()
+    private val failedUploads = java.util.concurrent.ConcurrentHashMap<String, suspend () -> Result<Unit>>()
+
+    private fun retainFailure(chatId: String, message: ChatMessage) {
+        failedOutbox.update { all ->
+            val entries = all[chatId].orEmpty().filterNot { it.id == message.id } + message.copy(pending = false, failed = true)
+            all + (chatId to entries)
+        }
+    }
+
+    private fun removeFailure(chatId: String, messageId: String) {
+        failedOutbox.update { all ->
+            val entries = all[chatId].orEmpty().filterNot { it.id == messageId }
+            if (entries.isEmpty()) all - chatId else all + (chatId to entries)
+        }
+    }
+
+    private fun submitMessageWrite(chatId: String, original: ChatMessage, updates: Map<String, Any?>) {
+        pendingIds.update { it + original.id }
+        root.updateChildren(updates).addOnCompleteListener { result ->
+            pendingIds.update { it - original.id }
+            // Never expose a previous account's in-memory content after sign-out.
+            if (auth.currentUser?.uid != original.from) return@addOnCompleteListener
+            removeOutbox(chatId, original.id)
+            if (result.isSuccessful) {
+                failedWrites.remove(original.id)
+                removeFailure(chatId, original.id)
+            } else {
+                failedWrites[original.id] = FailedWrite(chatId, original, updates)
+                retainFailure(chatId, original)
+            }
+        }
+    }
+
+    override fun retryFailedMessage(chatId: String, messageId: String) {
+        if (failedOutbox.value[chatId].orEmpty().none { it.id == messageId }) return
+        val write = failedWrites[messageId]
+        if (write != null && write.chatId == chatId && failedWrites.remove(messageId, write)) {
+            removeFailure(chatId, messageId)
+            addOutbox(chatId, write.original.copy(pending = true, failed = false))
+            try {
+                submitMessageWrite(chatId, write.original, write.updates)
+            } catch (_: Exception) {
+                pendingIds.update { it - messageId }
+                removeOutbox(chatId, messageId)
+                failedWrites[messageId] = write
+                retainFailure(chatId, write.original)
+            }
+            return
+        }
+        val upload = failedUploads.remove(messageId) ?: return
+        removeFailure(chatId, messageId)
+        scope.launch { upload() }
+    }
+
+    override fun discardFailedMessage(chatId: String, messageId: String) {
+        if (failedOutbox.value[chatId].orEmpty().none { it.id == messageId }) return
+        failedWrites.remove(messageId)
+        failedUploads.remove(messageId)
+        removeFailure(chatId, messageId)
+    }
 
     /** Google's id for this app, written into the app by the Firebase config once Google sign-in is turned on. */
     private val webClientId: String? = app.resources.getIdentifier("default_web_client_id", "string", app.packageName)
@@ -308,6 +372,11 @@ internal class FirebaseChatBackend private constructor(private val app: Context)
             if (uid != null) runCatching { removePushToken(uid) }
             if (uid != null) runCatching { root.child("presence").child(uid).setValue(mapOf("online" to false, "lastSeen" to ServerValue.TIMESTAMP)) }
             auth.signOut()
+            failedWrites.clear()
+            failedUploads.clear()
+            failedOutbox.value = emptyMap()
+            pendingIds.value = emptySet()
+            outbox.value = emptyMap()
             runCatching { CredentialManager.create(app).clearCredentialState(ClearCredentialStateRequest()) }
         }
     }
@@ -450,15 +519,20 @@ internal class FirebaseChatBackend private constructor(private val app: Context)
         return combine(
             listen(query),
             pendingIds,
-            outbox,
+            combine(outbox, failedOutbox) { out, failed -> out to failed },
             _uploads,
             combine(hidden(chatId), clearedAt(chatId), e2e.changes) { h, cleared, _ -> h to cleared },
-        ) { snap, pending, out, progress, (hidden, cleared) ->
+        ) { snap, pending, (out, failed), progress, (hidden, cleared) ->
             val now = System.currentTimeMillis() + _serverOffset.value
+            val failures = failed[chatId].orEmpty().associateBy { it.id }
             val sent = snap.children.mapNotNull { MsgNode.of(chatId, it).toMessage(pending) }
                 .filter { it.id !in hidden && it.at > cleared && (it.expireAt == 0L || it.expireAt > now) }
+                .map { failures[it.id] ?: it }
             val ids = sent.mapTo(HashSet()) { it.id }
-            sent + out[chatId].orEmpty().filter { it.id !in ids && it.at > cleared }.map { it.copy(progress = progress[it.id] ?: 0f) }
+            val local = (failed[chatId].orEmpty() + out[chatId].orEmpty())
+                .filter { it.id !in ids && it.id !in hidden && it.at > cleared }
+                .distinctBy { it.id }.map { it.copy(progress = progress[it.id] ?: 0f) }
+            (sent + local).sortedBy { it.at }
         }
     }
 
@@ -1298,6 +1372,11 @@ internal class FirebaseChatBackend private constructor(private val app: Context)
         val me = (_account.value as? ChatAccount.Ready)?.me ?: error("not signed in")
         val chatId = conversationId(me.uid, other)
         val messageId = fixedId ?: root.child("chats").child(chatId).child("messages").push().key ?: error("no id")
+        val localMessage = outbox.value[chatId]?.firstOrNull { it.id == messageId } ?: ChatMessage(
+            id = messageId, from = me.uid, text = text.ifBlank { if (share == null) preview.orEmpty() else "" },
+            replyTo = replyTo, share = share, at = System.currentTimeMillis() + _serverOffset.value, pending = true,
+        )
+        try {
         val ttl = if (noExpiry || isAiBot(other.uid)) 0L else ttlOf(chatId)
         var message: Map<String, Any?> = buildMap<String, Any?> {
             putAll(extra)
@@ -1343,7 +1422,7 @@ internal class FirebaseChatBackend private constructor(private val app: Context)
             }
         }
         if (other.isGroup) {
-            sendToGroup(me, chatId, messageId, message, preview)
+            sendToGroup(me, chatId, messageId, message, preview, localMessage)
             return
         }
         val mine = "userChats/${me.uid}/$chatId"
@@ -1386,12 +1465,20 @@ internal class FirebaseChatBackend private constructor(private val app: Context)
             if (secretPending.remove(chatId)) all + ("$mine/secret" to true) else all
         }
         // Not awaited: without a connection it waits on the phone (shown with a clock) and goes when there is one.
-        pendingIds.update { it + messageId }
-        root.updateChildren(updates).addOnCompleteListener { pendingIds.update { it - messageId } }
+        submitMessageWrite(chatId, localMessage, updates)
+        } catch (error: Exception) {
+            if (error !is kotlinx.coroutines.CancellationException && auth.currentUser?.uid == me.uid) {
+                failedUploads[messageId] = {
+                    runCatching { sendMessage(other, text, share, replyTo, images, preview, extra, messageId, noExpiry) }
+                }
+                retainFailure(chatId, localMessage)
+            }
+            throw error
+        }
     }
 
     /** A message to a group: every member's list gets it ("Ali: …"), and one push entry the server sends to all. */
-    private suspend fun sendToGroup(me: ChatUser, groupId: String, messageId: String, message: Map<String, Any?>, preview: String) {
+    private suspend fun sendToGroup(me: ChatUser, groupId: String, messageId: String, message: Map<String, Any?>, preview: String, localMessage: ChatMessage) {
         val group = groupInfo(groupId) ?: error("no group")
         val updates = HashMap<String, Any?>()
         updates["chats/$groupId/messages/$messageId"] = message
@@ -1432,8 +1519,7 @@ internal class FirebaseChatBackend private constructor(private val app: Context)
                 if (message["system"] == "created" || message["system"] == "added") put("invite", true)
             }
         }
-        pendingIds.update { it + messageId }
-        root.updateChildren(updates).addOnCompleteListener { pendingIds.update { it - messageId } }
+        submitMessageWrite(groupId, localMessage, updates)
     }
 
     override suspend fun sendImages(other: ChatUser, images: List<PickedImage>, caption: String, replyTo: ChatReply?, viewOnce: Boolean): Result<Unit> = runCatching {
@@ -1447,7 +1533,7 @@ internal class FirebaseChatBackend private constructor(private val app: Context)
             imageCache.put("$chatId/$id", image.jpeg)
             ChatImage(id, image.width, image.height, image.thumb)
         }
-        addOutbox(chatId, ChatMessage(id = messageId, from = me.uid, text = caption, images = local, at = System.currentTimeMillis(), pending = true))
+        addOutbox(chatId, ChatMessage(id = messageId, from = me.uid, text = caption, images = local, at = System.currentTimeMillis(), pending = true, viewOnce = viewOnce))
         try {
             val sent = LongArray(images.size)
             val total = images.sumOf { it.jpeg.size.toLong() }.coerceAtLeast(1)
@@ -1485,6 +1571,15 @@ internal class FirebaseChatBackend private constructor(private val app: Context)
                 extra = if (viewOnce) mapOf("viewOnce" to true) else emptyMap(),
                 fixedId = messageId,
             )
+        } catch (error: Exception) {
+            if (error !is kotlinx.coroutines.CancellationException && auth.currentUser?.uid == me.uid) {
+                val original = outbox.value[chatId]?.firstOrNull { it.id == messageId }
+                if (original != null) {
+                    failedUploads.putIfAbsent(messageId) { sendImages(other, images, caption, replyTo, viewOnce) }
+                    retainFailure(chatId, original)
+                }
+            }
+            throw error
         } finally {
             removeOutbox(chatId, messageId)
         }
@@ -1593,6 +1688,15 @@ internal class FirebaseChatBackend private constructor(private val app: Context)
                 extra = mapOf("attachment" to attachment),
                 fixedId = messageId,
             )
+        } catch (error: Exception) {
+            if (error !is kotlinx.coroutines.CancellationException && auth.currentUser?.uid == me.uid) {
+                val original = outbox.value[chatId]?.firstOrNull { it.id == messageId }
+                if (original != null) {
+                    failedUploads.putIfAbsent(messageId) { sendFile(other, file, caption, replyTo, hd) }
+                    retainFailure(chatId, original)
+                }
+            }
+            throw error
         } finally {
             removeOutbox(chatId, messageId)
         }
@@ -1877,7 +1981,7 @@ internal class FirebaseChatBackend private constructor(private val app: Context)
     }
 
     override suspend fun setWallpaper(index: Int) {
-        root.child("chatPrefs").child(me()).child("wallpaper").setValue(index.takeIf { it > 0 })
+        root.child("chatPrefs").child(me()).child("wallpaper").setValue(if (index == 0) -1 else index)
     }
 
     override suspend fun likeStatus(item: StatusItem, liked: Boolean) {
@@ -2396,6 +2500,11 @@ internal class FirebaseChatBackend private constructor(private val app: Context)
 
     override suspend fun clearChat(chatId: String) {
         val uid = auth.currentUser?.uid ?: return
+        failedOutbox.value[chatId].orEmpty().forEach { message ->
+            failedWrites.remove(message.id)
+            failedUploads.remove(message.id)
+        }
+        failedOutbox.update { it - chatId }
         val updates = hashMapOf<String, Any?>(
             "chatPrefs/$uid/cleared/$chatId" to ServerValue.TIMESTAMP,
             "userChats/$uid/$chatId/lastText" to "",

@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -54,6 +55,37 @@ import com.qmusic.ui.theme.lightTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+internal const val NUVELO_ORBIT_WALLPAPER = 8
+
+/** Soft orbital lines, drawn at any screen size without loading an image. */
+@Composable
+internal fun NuveloOrbitPattern(modifier: Modifier = Modifier) {
+    val lineColor = if (lightTheme) Color(0xFF233D50).copy(alpha = .17f) else Color(0xFFDCE7F0).copy(alpha = .17f)
+    androidx.compose.foundation.Canvas(modifier) {
+        val sx = size.width / 360f
+        val sy = size.height / 620f
+        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = (0.85f * minOf(sx, sy)).coerceAtLeast(.5f))
+        fun orbit(cx: Float, cy: Float, rx: Float, ry: Float, angle: Float) {
+            rotate(angle, androidx.compose.ui.geometry.Offset(cx * sx, cy * sy)) {
+                drawOval(lineColor, topLeft = androidx.compose.ui.geometry.Offset((cx - rx) * sx, (cy - ry) * sy), size = androidx.compose.ui.geometry.Size(rx * 2 * sx, ry * 2 * sy), style = stroke)
+            }
+        }
+        orbit(56f, 205f, 148f, 72f, -35f)
+        orbit(56f, 205f, 126f, 59f, -35f)
+        orbit(352f, 395f, 164f, 78f, -28f)
+        orbit(352f, 395f, 139f, 65f, -28f)
+        val path = androidx.compose.ui.graphics.Path().apply {
+            moveTo(-20f * sx, 540f * sy)
+            quadraticBezierTo(100f * sx, 475f * sy, 220f * sx, 530f * sy)
+            quadraticBezierTo(320f * sx, 575f * sy, 420f * sx, 510f * sy)
+        }
+        drawPath(path, lineColor, style = stroke)
+        listOf(Triple(153f, 116f, 3f), Triple(280f, 456f, 3f), Triple(83f, 542f, 2f)).forEach { (x, y, r) ->
+            drawCircle(lineColor, radius = r * minOf(sx, sy), center = androidx.compose.ui.geometry.Offset(x * sx, y * sy), style = stroke)
+        }
+    }
+}
 
 /** Resolved wallpaper to paint behind a conversation's message list. */
 internal sealed interface ResolvedWallpaper {
@@ -140,7 +172,11 @@ object ChatWallpaperStore {
         }
         val globalPhoto = globalPhotoPath(map)
         if (globalPhoto != null) return ResolvedWallpaper.Photo(globalPhoto)
-        return if (globalColorIndex > 0) ResolvedWallpaper.Solid(globalColorIndex) else ResolvedWallpaper.None
+        return when {
+            globalColorIndex < 0 -> ResolvedWallpaper.None
+            globalColorIndex == 0 -> ResolvedWallpaper.Solid(NUVELO_ORBIT_WALLPAPER)
+            else -> ResolvedWallpaper.Solid(globalColorIndex)
+        }
     }
 
     private fun parseEntry(raw: String): ResolvedWallpaper = when {
@@ -176,7 +212,9 @@ internal fun ChatWallpaperBackdrop(
         ResolvedWallpaper.None -> Unit
         is ResolvedWallpaper.Solid -> {
             val color = ChatWallpapers.getOrNull(resolved.index)
-            if (color != null) Box(modifier.fillMaxSize().background(color))
+            if (color != null) Box(modifier.fillMaxSize().background(color)) {
+                if (resolved.index == NUVELO_ORBIT_WALLPAPER) NuveloOrbitPattern(Modifier.fillMaxSize())
+            }
         }
         is ResolvedWallpaper.Photo -> {
             Box(modifier.fillMaxSize()) {
@@ -261,6 +299,7 @@ internal fun ChatWallpaperDialog(
                                 .clickable { ChatWallpaperStore.setChatColor(chatId, i) },
                             contentAlignment = Alignment.Center,
                         ) {
+                            if (i == NUVELO_ORBIT_WALLPAPER) NuveloOrbitPattern(Modifier.fillMaxSize())
                             if (colour == null) Text(s.wallpaperNone, color = TextSecondary, fontSize = 11.sp)
                         }
                     }

@@ -130,7 +130,7 @@ data class ChatStrings(
     val videoAttach: String get() = if (english) "Video" else "Video"
     val fileAttach: String get() = if (english) "File" else "Dosya"
     val voiceHold: String get() = if (english) "Hold to record" else "Kaydetmek için basılı tut"
-    val voiceSlideCancel: String get() = if (english) "◀ Slide to cancel" else "◀ İptal için kaydır"
+    val voiceSlideCancel: String get() = if (english) "‹ Slide to cancel" else "‹ İptal etmek için kaydırın"
     val voiceMessage: String get() = if (english) "Voice message" else "Sesli mesaj"
     val download: String get() = if (english) "Download" else "İndir"
     val listenTogether: String get() = if (english) "Listen together" else "Birlikte dinle"

@@ -350,6 +350,8 @@ object QMusicIcons {
     val File: ImageVector = stroked("File", "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h6")
 
     val Attach: ImageVector = stroked("Attach", "M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9")
+    val PhotoCamera: ImageVector = stroked("PhotoCamera", "M3 7h4l2-3h6l2 3h4v13H3z", "M12 9a4 4 0 1 0 0 8a4 4 0 0 0 0-8z")
+    val PhotoGallery: ImageVector = stroked("PhotoGallery", "M4 4h16v16H4z", "M4 16l5-5 4 4 2-2 5 5", "M15.5 8.5h.01")
 
     /** Three bars: a poll. */
     val Poll: ImageVector = stroked("Poll", "M4 20h16M7 20V12M12 20V5M17 20v-5")

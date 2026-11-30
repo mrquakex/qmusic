@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** The pages of the messages section, the last one on screen. */
 /** The tabs of the messages section's bottom bar. */
@@ -1062,9 +1064,31 @@ class ChatController(
         return true
     }
 
+    fun retryFailed(other: ChatUser, message: ChatMessage) {
+        val id = chatIdWith(other) ?: return
+        backend.retryFailedMessage(id, message.id)
+    }
+
+    fun discardFailed(other: ChatUser, message: ChatMessage) {
+        val id = chatIdWith(other) ?: return
+        backend.discardFailedMessage(id, message.id)
+    }
+
     // ------------------------------------------------------------------ GIFs and stickers
 
-    suspend fun searchGifs(stickers: Boolean, query: String, page: Int = 1): Result<List<GifItem>> = backend.searchGifs(stickers, query, page)
+    private val popularStickerMutex = Mutex()
+    private var popularStickers: Pair<Long, List<GifItem>>? = null
+
+    suspend fun searchGifs(stickers: Boolean, query: String, page: Int = 1): Result<List<GifItem>> {
+        if (!stickers || query.isNotBlank() || page != 1) return backend.searchGifs(stickers, query, page)
+        return popularStickerMutex.withLock {
+            val now = Clock.System.now().toEpochMilliseconds()
+            popularStickers?.takeIf { now - it.first in 0..300_000L }?.let { return@withLock Result.success(it.second) }
+            backend.searchGifs(true, "", 1).also { result ->
+                result.onSuccess { popularStickers = Clock.System.now().toEpochMilliseconds() to it }
+            }
+        }
+    }
 
     fun sendGif(other: ChatUser, item: GifItem, sticker: Boolean, replyTo: ChatReply? = null) {
         scope.launch {

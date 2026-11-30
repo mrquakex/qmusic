@@ -204,7 +204,7 @@ object SecretChats {
  * box when it is opened again, and shown as "Draft: ..." in the list, as on WhatsApp. Only on this phone.
  */
 /** A message written now, to go at [at] (sent by the phone itself then). */
-data class ScheduledMessage(val id: String, val chatId: String, val peer: ChatUser, val text: String, val at: Long)
+data class ScheduledMessage(val id: String, val chatId: String, val peer: ChatUser, val text: String, val at: Long, val retryAt: Long = 0L)
 
 /** The messages waiting for their time; the phone's part fills the hooks (alarms, keeping them). */
 object ScheduledMessages {
